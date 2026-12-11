@@ -179,6 +179,11 @@ async function renderCalendar() {
     const year = currentDate.getFullYear();
     const month = currentDate.getMonth();
 
+    const today = new Date();
+    const todayYear = today.getFullYear();
+    const todayMonth = today.getMonth();
+    const todayDay = today.getDate();
+
     document.getElementById("monthYear").innerText =
         currentDate.toLocaleString("default", { month: "long" }) + " " + year;
 
@@ -203,11 +208,16 @@ async function renderCalendar() {
     for (let day = 1; day <= daysInMonth; day++) {
         const dateObj = new Date(year, month, day);
         const isWeekend = dateObj.getDay() === 0 || dateObj.getDay() === 6;
+        const isToday = year === todayYear && month === todayMonth && day === todayDay;
         const dateStr = `${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 
         const tradeInfo = tradeMap[dateStr];
         const box = document.createElement("div");
         box.className = "day";
+
+        if (isToday) {
+            box.classList.add("today");
+        }
 
         if (tradeInfo) {
             const pnl = tradeInfo.pnl;
@@ -227,8 +237,9 @@ async function renderCalendar() {
 
         if (isWeekend) {
             box.classList.add("disabled-day");
-            box.title = "Market Closed";
+            box.title = isToday ? "Today (Market Closed)" : "Market Closed";
         } else {
+            if (isToday) box.title = "Today";
             box.onclick = () => openModal(dateStr);
         }
 

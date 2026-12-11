@@ -489,6 +489,32 @@ button:hover {
 .loss { background: rgba(239, 68, 68, 0.14); border-color: rgba(239, 68, 68, 0.35); }
 .loss .day-pnl { color: #f87171; }
 
+/* TODAY HIGHLIGHT */
+.day.today {
+    border: 1.5px solid #38bdf8;
+    box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.45), 0 0 14px rgba(56, 189, 248, 0.25);
+    background: rgba(56, 189, 248, 0.1);
+}
+
+.day.today.win {
+    background: rgba(34, 197, 94, 0.16);
+    border-color: #38bdf8;
+}
+
+.day.today.loss {
+    background: rgba(239, 68, 68, 0.16);
+    border-color: #38bdf8;
+}
+
+.day.today.disabled-day {
+    opacity: 0.75;
+}
+
+.day.today .day-number {
+    color: #38bdf8;
+    font-weight: 700;
+}
+
 /* LIST VIEW */
 .trade-list-header {
     display: grid;
