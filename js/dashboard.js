@@ -190,7 +190,10 @@ async function renderCalendar() {
     const firstDay = new Date(year, month, 1).getDay();
     const daysInMonth = new Date(year, month + 1, 0).getDate();
 
-    const { data } = await client.from("trades").select("*").eq("user_id", user.id);
+    const [{ data }, { data: transData }] = await Promise.all([
+        client.from("trades").select("*").eq("user_id", user.id),
+        client.from("transactions").select("*").eq("user_id", String(user.id))
+    ]);
 
     const tradeMap = {};
     if (data) {
@@ -200,6 +203,30 @@ async function renderCalendar() {
             tradeMap[t.date].count += Number(t.trades_count || 1);
         });
     }
+
+    const transMap = {};
+    if (transData) {
+        transData.forEach(tr => {
+            let dateKey = null;
+            if (tr.date) {
+                dateKey = String(tr.date).slice(0, 10);
+            } else if (tr.created_at) {
+                const d = new Date(tr.created_at);
+                if (!isNaN(d)) {
+                    dateKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+                }
+            }
+            if (!dateKey) return;
+            if (!transMap[dateKey]) transMap[dateKey] = { deposit: 0, withdraw: 0 };
+            if (tr.type === "deposit") transMap[dateKey].deposit += Number(tr.amount);
+            else if (tr.type === "withdraw") transMap[dateKey].withdraw += Number(tr.amount);
+        });
+    }
+
+    const formatCompact = (val) => {
+        const n = Number(val);
+        return Number.isInteger(n) ? n.toString() : n.toFixed(2);
+    };
 
     for (let i = 0; i < firstDay; i++) {
         calendar.appendChild(document.createElement("div"));
@@ -212,6 +239,7 @@ async function renderCalendar() {
         const dateStr = `${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 
         const tradeInfo = tradeMap[dateStr];
+        const transInfo = transMap[dateStr];
         const box = document.createElement("div");
         box.className = "day";
 
@@ -219,11 +247,34 @@ async function renderCalendar() {
             box.classList.add("today");
         }
 
+        let transHtml = "";
+        const tooltipParts = [];
+        if (isToday) tooltipParts.push("Today");
+
+        if (transInfo) {
+            box.classList.add("has-trans");
+            const badges = [];
+            if (transInfo.deposit > 0) {
+                badges.push(`<span class="trans-badge dep">ฝาก +$${formatCompact(transInfo.deposit)}</span>`);
+                tooltipParts.push(`ฝาก +$${transInfo.deposit.toFixed(2)}`);
+            }
+            if (transInfo.withdraw > 0) {
+                badges.push(`<span class="trans-badge wth">ถอน -$${formatCompact(transInfo.withdraw)}</span>`);
+                tooltipParts.push(`ถอน -$${transInfo.withdraw.toFixed(2)}`);
+            }
+            if (badges.length > 0) {
+                transHtml = `<div class="day-trans">${badges.join("")}</div>`;
+            }
+        }
+
         if (tradeInfo) {
             const pnl = tradeInfo.pnl;
             const count = Math.abs(tradeInfo.count);
             box.innerHTML = `
-                <div class="day-number">${day}</div>
+                <div class="day-top-row">
+                    <div class="day-number">${day}</div>
+                    ${transHtml}
+                </div>
                 <div>
                     <div class="day-pnl">${pnl >= 0 ? "+" : "-"}$${Math.abs(pnl).toFixed(2)}</div>
                     <div class="day-count">${count} ${count > 1 ? 'trades' : 'trade'}</div>
@@ -232,15 +283,23 @@ async function renderCalendar() {
             if (pnl > 0) box.classList.add("win");
             if (pnl < 0) box.classList.add("loss");
         } else {
-            box.innerHTML = `<div class="day-number">${day}</div>`;
+            box.innerHTML = `
+                <div class="day-top-row">
+                    <div class="day-number">${day}</div>
+                    ${transHtml}
+                </div>
+            `;
         }
 
         if (isWeekend) {
             box.classList.add("disabled-day");
-            box.title = isToday ? "Today (Market Closed)" : "Market Closed";
+            tooltipParts.push("Market Closed");
         } else {
-            if (isToday) box.title = "Today";
             box.onclick = () => openModal(dateStr);
+        }
+
+        if (tooltipParts.length > 0) {
+            box.title = tooltipParts.join(" • ");
         }
 
         calendar.appendChild(box);

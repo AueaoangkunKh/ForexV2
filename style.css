@@ -465,7 +465,7 @@ button:hover {
     border: 1px solid rgba(255, 255, 255, 0.05);
     border-radius: 9px;
     padding: 6px 7px;
-    min-height: 44px;
+    height: 56px;
     cursor: pointer;
     transition: 0.18s;
     display: flex;
@@ -513,6 +513,51 @@ button:hover {
 .day.today .day-number {
     color: #38bdf8;
     font-weight: 700;
+}
+
+.day.has-trans.disabled-day {
+    opacity: 0.75;
+}
+
+.day-top-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 3px;
+    min-width: 0;
+}
+
+.day-trans {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    min-width: 0;
+    overflow: hidden;
+}
+
+.trans-badge {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 7.5px;
+    font-weight: 600;
+    letter-spacing: -0.3px;
+    padding: 1px 3px;
+    border-radius: 4px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    line-height: 1.2;
+}
+
+.trans-badge.dep {
+    background: rgba(16, 185, 129, 0.16);
+    color: #34d399;
+    border: 1px solid rgba(16, 185, 129, 0.3);
+}
+
+.trans-badge.wth {
+    background: rgba(249, 115, 22, 0.16);
+    color: #fb923c;
+    border: 1px solid rgba(249, 115, 22, 0.3);
 }
 
 /* LIST VIEW */
@@ -746,9 +791,10 @@ button:hover {
 
     /* ปรับปฏิทินบนมือถือให้คอลัมน์เท่ากันเป๊ะและตัวเลขไม่ล้นกรอบ */
     .calendar-weekdays, .calendar { gap: 3px; }
-    .day { min-height: 44px; padding: 4px 2px; overflow: hidden; }
+    .day { height: 48px; padding: 4px 2px; overflow: hidden; }
     .day-pnl { font-size: 8.5px; letter-spacing: -0.5px; }
     .day-count { display: none; }
+    .trans-badge { font-size: 7px; padding: 1px 2px; }
 
     .summary-card-export { width: 330px; padding: 20px; }
 }
