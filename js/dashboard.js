@@ -9,9 +9,14 @@ let shareMiniChart = null;
 let currentDate = new Date();
 let selectedDate = null;
 let currentTradesData = [];
+let currentTransactionsData = [];
 let currentEquityFilter = "all";
+let currentGlobalScope = "all"; // 'all' | 'month'
+let currentDistMode = "daily";  // 'daily' | 'weekday' | 'monthly'
+let currentShareScope = "all";  // 'all' | 'month'
 let currentPnLType = "win";
 let currentTransType = "deposit";
+let pendingDeleteTransId = null;
 
 document.addEventListener("DOMContentLoaded", async () => {
     const welcomeEl = document.getElementById("welcomeUser");
@@ -25,6 +30,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     document.getElementById("deleteTrade").onclick = () => document.getElementById("confirmModal").style.display = "flex";
     document.getElementById("confirmDeleteBtn").onclick = deleteTrade;
     document.getElementById("cancelDeleteBtn").onclick = () => document.getElementById("confirmModal").style.display = "none";
+    document.getElementById("confirmTransDeleteBtn").onclick = executeDeleteTransaction;
     document.getElementById("confirmResetBtn").onclick = confirmReset;
     document.getElementById("cancelResetBtn").onclick = () => document.getElementById("resetModal").style.display = "none";
 });
@@ -37,6 +43,123 @@ function logout() {
 function parseLocalDate(dateStr) {
     const [y, m, d] = dateStr.split("-").map(Number);
     return new Date(y, m - 1, d);
+}
+
+function getLocalDateStr(dateObj = new Date()) {
+    const y = dateObj.getFullYear();
+    const m = String(dateObj.getMonth() + 1).padStart(2, "0");
+    const d = String(dateObj.getDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+}
+
+function getTransactionDateKey(tr) {
+    if (tr.date) return String(tr.date).slice(0, 10);
+    if (tr.created_at) {
+        const d = new Date(tr.created_at);
+        if (!isNaN(d)) return getLocalDateStr(d);
+    }
+    return null;
+}
+
+function getScopeLabel(scope) {
+    if (scope === "month") {
+        return currentDate.toLocaleString("default", { month: "short" }).toUpperCase() + " " + currentDate.getFullYear();
+    }
+    return "ALL";
+}
+
+function getTradesForScope(scope, trades = currentTradesData) {
+    if (scope === "month") {
+        return trades.filter(t => {
+            const d = parseLocalDate(t.date);
+            return d.getMonth() === currentDate.getMonth() && d.getFullYear() === currentDate.getFullYear();
+        });
+    }
+    return [...trades];
+}
+
+function computeStats(tradesList) {
+    if (!tradesList || tradesList.length === 0) {
+        return {
+            labels: [],
+            pnlList: [],
+            totalPnL: 0,
+            totalTradesCount: 0,
+            wins: 0,
+            losses: 0,
+            winrate: 0,
+            profitFactor: 0,
+            avgWin: 0,
+            avgLoss: 0,
+            riskReward: 0,
+            expectancy: 0,
+            maxDD: 0,
+            strategyScore: 0
+        };
+    }
+
+    const sorted = [...tradesList].sort((a, b) => parseLocalDate(a.date) - parseLocalDate(b.date));
+    const labels = [];
+    const pnlList = [];
+    let totalPnL = 0;
+    let totalTradesCount = 0;
+    let wins = 0;
+    let losses = 0;
+    let grossProfit = 0;
+    let grossLoss = 0;
+    let peak = 0;
+    let maxDD = 0;
+
+    sorted.forEach(t => {
+        const pnl = Number(t.pnl);
+        const count = Number(t.trades_count || 1);
+
+        pnlList.push(pnl);
+        totalPnL += pnl;
+        totalTradesCount += count;
+        labels.push(t.date);
+
+        if (pnl > 0) {
+            wins++;
+            grossProfit += pnl;
+        } else if (pnl < 0) {
+            losses++;
+            grossLoss += Math.abs(pnl);
+        }
+
+        if (totalPnL > peak) peak = totalPnL;
+        const dd = peak - totalPnL;
+        if (dd > maxDD) maxDD = dd;
+    });
+
+    const winrate = (wins / sorted.length) * 100;
+    const profitFactor = grossLoss > 0 ? (grossProfit / grossLoss) : grossProfit;
+    const avgWin = wins > 0 ? (grossProfit / wins) : 0;
+    const avgLoss = losses > 0 ? (grossLoss / losses) : 0;
+    const riskReward = avgLoss > 0 ? (avgWin / avgLoss) : avgWin;
+    const expectancy = ((wins / sorted.length) * avgWin) - ((losses / sorted.length) * avgLoss);
+
+    const pfScore = Math.min(profitFactor / 2, 1) * 40;
+    const wrScore = (winrate / 100) * 40;
+    const ddPenalty = peak > 0 ? Math.min(maxDD / peak, 1) * 20 : 0;
+    const strategyScore = Math.max(0, pfScore + wrScore + (20 - ddPenalty));
+
+    return {
+        labels,
+        pnlList,
+        totalPnL,
+        totalTradesCount,
+        wins,
+        losses,
+        winrate,
+        profitFactor,
+        avgWin,
+        avgLoss,
+        riskReward,
+        expectancy,
+        maxDD,
+        strategyScore
+    };
 }
 
 /* ======================
@@ -70,8 +193,20 @@ function animateValue(elementId, endValue, prefix = "", suffix = "", decimals = 
 }
 
 /* ======================
-   VIEW & FILTER SWITCHERS
+   VIEW, SCOPE & FILTER SWITCHERS
 ====================== */
+function setGlobalScope(scope) {
+    currentGlobalScope = scope;
+    document.getElementById("scopeBtnAll")?.classList.toggle("active", scope === "all");
+    document.getElementById("scopeBtnMonth")?.classList.toggle("active", scope === "month");
+
+    // ซิงค์กราฟ Equity และ List View ให้เข้าใจง่าย
+    updateKPIsAndCharts();
+    if (document.getElementById("listContainer").style.display !== "none") {
+        renderListView();
+    }
+}
+
 function switchView(viewType) {
     const calendarCont = document.getElementById("calendarContainer");
     const listCont = document.getElementById("listContainer");
@@ -99,6 +234,27 @@ function setEquityFilter(filter, btnEl) {
     applyEquityFilterAndDraw();
 }
 
+function setDistChartMode(mode, btnEl) {
+    currentDistMode = mode;
+    document.querySelectorAll(".chart-mode-btn").forEach(b => b.classList.remove("active"));
+    if (btnEl) btnEl.classList.add("active");
+
+    const titleEl = document.getElementById("distChartTitle");
+    const descEl = document.getElementById("distChartDesc");
+    if (mode === "daily") {
+        titleEl.innerText = "📊 Daily PnL Distribution";
+        descEl.innerText = "Net daily profit & loss breakdown";
+    } else if (mode === "weekday") {
+        titleEl.innerText = "📊 Weekday PnL (จ.–ศ.)";
+        descEl.innerText = "Cumulative profit & loss by day of week";
+    } else {
+        titleEl.innerText = "📊 Monthly PnL Breakdown";
+        descEl.innerText = "Net profit & loss by calendar month";
+    }
+
+    drawPnLDistribution();
+}
+
 function applyEquityFilterAndDraw() {
     if (!currentTradesData || currentTradesData.length === 0) {
         drawEquity([], []);
@@ -117,10 +273,7 @@ function applyEquityFilterAndDraw() {
         cutoff.setDate(latestTradeDate.getDate() - 29);
         filtered = filtered.filter(t => parseLocalDate(t.date) >= cutoff);
     } else if (currentEquityFilter === "month") {
-        filtered = filtered.filter(t => {
-            const d = parseLocalDate(t.date);
-            return d.getMonth() === currentDate.getMonth() && d.getFullYear() === currentDate.getFullYear();
-        });
+        filtered = getTradesForScope("month");
     }
 
     let running = 0;
@@ -141,15 +294,23 @@ function applyEquityFilterAndDraw() {
 ====================== */
 function renderListView() {
     const tradeList = document.getElementById("tradeList");
+    const scopeNote = document.getElementById("listScopeNote");
     if (!tradeList) return;
     tradeList.innerHTML = "";
 
-    if (!currentTradesData || currentTradesData.length === 0) {
+    const scoped = getTradesForScope(currentGlobalScope);
+    if (scopeNote) {
+        scopeNote.innerText = currentGlobalScope === "month"
+            ? `Showing: ${getScopeLabel("month")}`
+            : "Showing: ALL TIME";
+    }
+
+    if (!scoped || scoped.length === 0) {
         tradeList.innerHTML = `<div style="text-align:center; padding: 24px; opacity:0.5; font-size:12px;">No trade records found</div>`;
         return;
     }
 
-    const sorted = [...currentTradesData].sort((a, b) => new Date(b.date) - new Date(a.date));
+    const sorted = [...scoped].sort((a, b) => new Date(b.date) - new Date(a.date));
     sorted.forEach(trade => {
         const pnl = Number(trade.pnl);
         const isWin = pnl >= 0;
@@ -195,6 +356,8 @@ async function renderCalendar() {
         client.from("transactions").select("*").eq("user_id", String(user.id))
     ]);
 
+    currentTransactionsData = transData || [];
+
     const tradeMap = {};
     if (data) {
         data.forEach(t => {
@@ -207,15 +370,7 @@ async function renderCalendar() {
     const transMap = {};
     if (transData) {
         transData.forEach(tr => {
-            let dateKey = null;
-            if (tr.date) {
-                dateKey = String(tr.date).slice(0, 10);
-            } else if (tr.created_at) {
-                const d = new Date(tr.created_at);
-                if (!isNaN(d)) {
-                    dateKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-                }
-            }
+            const dateKey = getTransactionDateKey(tr);
             if (!dateKey) return;
             if (!transMap[dateKey]) transMap[dateKey] = { deposit: 0, withdraw: 0 };
             if (tr.type === "deposit") transMap[dateKey].deposit += Number(tr.amount);
@@ -232,11 +387,20 @@ async function renderCalendar() {
         calendar.appendChild(document.createElement("div"));
     }
 
+    const weeklyTotals = [];
+    let monthTotalPnL = 0;
+    let monthWins = 0;
+    let monthLosses = 0;
+    let monthTrades = 0;
+
     for (let day = 1; day <= daysInMonth; day++) {
         const dateObj = new Date(year, month, day);
         const isWeekend = dateObj.getDay() === 0 || dateObj.getDay() === 6;
         const isToday = year === todayYear && month === todayMonth && day === todayDay;
         const dateStr = `${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+
+        const weekIndex = Math.floor((firstDay + day - 1) / 7);
+        if (weeklyTotals[weekIndex] === undefined) weeklyTotals[weekIndex] = { pnl: 0, hasTrade: false };
 
         const tradeInfo = tradeMap[dateStr];
         const transInfo = transMap[dateStr];
@@ -270,6 +434,14 @@ async function renderCalendar() {
         if (tradeInfo) {
             const pnl = tradeInfo.pnl;
             const count = Math.abs(tradeInfo.count);
+
+            weeklyTotals[weekIndex].pnl += pnl;
+            weeklyTotals[weekIndex].hasTrade = true;
+            monthTotalPnL += pnl;
+            monthTrades += count;
+            if (pnl > 0) monthWins++;
+            else if (pnl < 0) monthLosses++;
+
             box.innerHTML = `
                 <div class="day-top-row">
                     <div class="day-number">${day}</div>
@@ -304,6 +476,28 @@ async function renderCalendar() {
 
         calendar.appendChild(box);
     }
+
+    // Weekly summary pills
+    const weeklyRow = document.getElementById("weeklySummaryRow");
+    if (weeklyRow) {
+        weeklyRow.innerHTML = weeklyTotals.map((w, idx) => {
+            if (!w) return "";
+            const cls = !w.hasTrade ? "" : w.pnl > 0 ? "week-win" : w.pnl < 0 ? "week-loss" : "";
+            const valText = !w.hasTrade ? "-" : `${w.pnl >= 0 ? "+" : "-"}$${Math.abs(w.pnl).toFixed(0)}`;
+            return `<div class="week-pill ${cls}"><span>W${idx + 1}</span><strong>${valText}</strong></div>`;
+        }).join("");
+    }
+
+    // Monthly net summary bar
+    const monthLabelEl = document.getElementById("monthSummaryLabel");
+    const monthPnLEl = document.getElementById("monthSummaryPnL");
+    const monthMetaEl = document.getElementById("monthSummaryMeta");
+    if (monthLabelEl && monthPnLEl && monthMetaEl) {
+        monthLabelEl.innerText = `สรุป ${currentDate.toLocaleString("default", { month: "short" })} ${year}`;
+        monthPnLEl.innerText = `${monthTotalPnL >= 0 ? "+" : "-"}$${Math.abs(monthTotalPnL).toFixed(2)}`;
+        monthPnLEl.style.color = monthTotalPnL > 0 ? "#4ade80" : monthTotalPnL < 0 ? "#f87171" : "#94a3b8";
+        monthMetaEl.innerText = `${monthWins}W / ${monthLosses}L • ${monthTrades} trades`;
+    }
 }
 
 /* ======================
@@ -329,6 +523,7 @@ function openTransactionModal(type) {
     document.getElementById("transModalTitle").innerText =
         type === "deposit" ? "💵 ฝากเงิน (Deposit)" : "💸 ถอนเงิน (Withdraw)";
     document.getElementById("transAmountInput").value = "";
+    document.getElementById("transDateInput").value = getLocalDateStr();
     document.getElementById("transactionModal").style.display = "flex";
 }
 
@@ -338,16 +533,34 @@ function closeTransactionModal() {
 
 async function saveTransaction() {
     const amountVal = parseFloat(document.getElementById("transAmountInput").value);
+    const dateVal = document.getElementById("transDateInput").value || getLocalDateStr();
+
     if (isNaN(amountVal) || amountVal <= 0) {
         showToast("กรุณากรอกจำนวนเงินให้ถูกต้อง", "error");
         return;
     }
 
-    const { error } = await client.from("transactions").insert([{
+    const basePayload = {
         user_id: String(user.id),
         type: currentTransType,
         amount: amountVal
+    };
+
+    // ลองบันทึกพร้อมคอลัมน์ date ก่อน หากตารางยังไม่มีคอลัมน์ date จะ fallback ไปตั้ง created_at แทน
+    let { error } = await client.from("transactions").insert([{
+        ...basePayload,
+        date: dateVal
     }]);
+
+    if (error && String(error.message || "").toLowerCase().includes("date")) {
+        const localNoon = new Date(`${dateVal}T12:00:00`);
+        const isoDate = !isNaN(localNoon) ? localNoon.toISOString() : new Date().toISOString();
+        const fallbackRes = await client.from("transactions").insert([{
+            ...basePayload,
+            created_at: isoDate
+        }]);
+        error = fallbackRes.error;
+    }
 
     if (error) {
         showToast("เกิดข้อผิดพลาดในการบันทึก", "error");
@@ -358,9 +571,126 @@ async function saveTransaction() {
     }
 }
 
+async function openTransactionHistoryModal() {
+    const { data } = await client
+        .from("transactions")
+        .select("*")
+        .eq("user_id", String(user.id));
+
+    currentTransactionsData = data || [];
+    renderTransactionHistory();
+    document.getElementById("transHistoryModal").style.display = "flex";
+}
+
+function closeTransactionHistoryModal() {
+    document.getElementById("transHistoryModal").style.display = "none";
+}
+
+function renderTransactionHistory() {
+    const listEl = document.getElementById("transHistoryList");
+    const summaryEl = document.getElementById("transHistorySummary");
+    if (!listEl || !summaryEl) return;
+
+    let totalDep = 0;
+    let totalWth = 0;
+    currentTransactionsData.forEach(tr => {
+        if (tr.type === "deposit") totalDep += Number(tr.amount);
+        else if (tr.type === "withdraw") totalWth += Number(tr.amount);
+    });
+
+    summaryEl.innerText = `รวมฝาก +$${totalDep.toFixed(2)} • รวมถอน -$${totalWth.toFixed(2)}`;
+
+    if (!currentTransactionsData.length) {
+        listEl.innerHTML = `<div style="text-align:center; padding: 24px; opacity:0.5; font-size:12px;">ยังไม่มีประวัติฝาก-ถอน</div>`;
+        return;
+    }
+
+    const sorted = [...currentTransactionsData].sort((a, b) => {
+        const da = getTransactionDateKey(a) || "";
+        const db = getTransactionDateKey(b) || "";
+        if (da !== db) return db.localeCompare(da);
+        return (Number(b.id) || 0) - (Number(a.id) || 0);
+    });
+
+    listEl.innerHTML = "";
+    sorted.forEach(tr => {
+        const isDep = tr.type === "deposit";
+        const dateKey = getTransactionDateKey(tr) || "-";
+        const amount = Number(tr.amount);
+
+        const row = document.createElement("div");
+        row.className = `trans-history-item ${isDep ? "dep" : "wth"}`;
+
+        const left = document.createElement("div");
+        left.className = "trans-hist-left";
+        left.innerHTML = `
+            <span class="trans-hist-type ${isDep ? "dep" : "wth"}">${isDep ? "ฝากเงิน (Deposit)" : "ถอนเงิน (Withdraw)"}</span>
+            <span class="trans-hist-date">${dateKey}</span>
+        `;
+
+        const right = document.createElement("div");
+        right.className = "trans-hist-right";
+
+        const amountSpan = document.createElement("span");
+        amountSpan.style.fontWeight = "700";
+        amountSpan.style.color = isDep ? "#4ade80" : "#fb923c";
+        amountSpan.innerText = `${isDep ? "+" : "-"}$${amount.toFixed(2)}`;
+
+        const delBtn = document.createElement("button");
+        delBtn.className = "trans-del-btn";
+        delBtn.innerText = "ลบ";
+        delBtn.onclick = () => promptDeleteTransaction(tr);
+
+        right.appendChild(amountSpan);
+        right.appendChild(delBtn);
+
+        row.appendChild(left);
+        row.appendChild(right);
+        listEl.appendChild(row);
+    });
+}
+
+function promptDeleteTransaction(tr) {
+    pendingDeleteTransId = tr.id;
+    const isDep = tr.type === "deposit";
+    const dateKey = getTransactionDateKey(tr) || "-";
+    document.getElementById("confirmTransDeleteText").innerText =
+        `ยืนยันลบรายการ ${isDep ? "ฝาก" : "ถอน"} $${Number(tr.amount).toFixed(2)} (${dateKey})?`;
+    document.getElementById("confirmTransDeleteModal").style.display = "flex";
+}
+
+function closeConfirmTransDeleteModal() {
+    pendingDeleteTransId = null;
+    document.getElementById("confirmTransDeleteModal").style.display = "none";
+}
+
+async function executeDeleteTransaction() {
+    if (pendingDeleteTransId === null || pendingDeleteTransId === undefined) return;
+
+    const { error } = await client
+        .from("transactions")
+        .delete()
+        .eq("id", pendingDeleteTransId)
+        .eq("user_id", String(user.id));
+
+    closeConfirmTransDeleteModal();
+
+    if (error) {
+        showToast("ลบรายการไม่สำเร็จ", "error");
+        return;
+    }
+
+    showToast("ลบรายการฝาก-ถอนแล้ว", "error");
+    await refreshDashboard();
+    if (document.getElementById("transHistoryModal").style.display === "flex") {
+        renderTransactionHistory();
+    }
+}
+
 async function getTotalCapital() {
     const { data, error } = await client.from("transactions").select("*").eq("user_id", String(user.id));
     if (error || !data) return 0;
+    currentTransactionsData = data;
     return data.reduce((acc, curr) => curr.type === "deposit" ? acc + Number(curr.amount) : acc - Number(curr.amount), 0);
 }
 
@@ -445,7 +775,8 @@ function resetTrades() {
 
 async function confirmReset() {
     await client.from("trades").delete().eq("user_id", user.id);
-    await client.from("transactions").delete().eq("user_id", user.id);
+    // แก้ให้ใช้ String(user.id) ตรงกับ saveTransaction และ getTotalCapital
+    await client.from("transactions").delete().eq("user_id", String(user.id));
     document.getElementById("resetModal").style.display = "none";
     showToast("Terminal Reset Complete", "error");
     await refreshDashboard();
@@ -455,143 +786,88 @@ function prevMonth() {
     currentDate.setMonth(currentDate.getMonth() - 1);
     renderCalendar();
     if (currentEquityFilter === "month") applyEquityFilterAndDraw();
+    if (currentGlobalScope === "month") {
+        updateKPIsAndCharts();
+        if (document.getElementById("listContainer").style.display !== "none") renderListView();
+    }
 }
 
 function nextMonth() {
     currentDate.setMonth(currentDate.getMonth() + 1);
     renderCalendar();
     if (currentEquityFilter === "month") applyEquityFilterAndDraw();
+    if (currentGlobalScope === "month") {
+        updateKPIsAndCharts();
+        if (document.getElementById("listContainer").style.display !== "none") renderListView();
+    }
 }
 
 /* ======================
    LOAD METRICS & STREAK
 ====================== */
-async function loadTrades() {
-    const capital = await getTotalCapital();
-    const { data } = await client.from("trades").select("*").eq("user_id", user.id).order("date", { ascending: true });
+let cachedCapital = 0;
 
+async function loadTrades() {
+    cachedCapital = await getTotalCapital();
+    const { data } = await client.from("trades").select("*").eq("user_id", user.id).order("date", { ascending: true });
     currentTradesData = data || [];
 
-    if (!data || data.length === 0) {
-        animateValue("totalBalance", capital, "$", "", 2);
-        animateValue("totalPnL", 0, "$", "", 2);
-        animateValue("winrate", 0, "", "%", 1);
-        animateValue("totalTrades", 0, "", "", 0);
-        animateValue("maxDD", 0, "$", "", 2);
+    updateKPIsAndCharts();
+}
 
-        const balanceElem = document.getElementById("totalBalance");
-        if (balanceElem) balanceElem.style.color = capital >= 0 ? "#38bdf8" : "#f87171";
-
-        const pnlElem = document.getElementById("totalPnL");
-        const pnlCard = document.getElementById("pnlCardGlow");
-        if (pnlElem) pnlElem.style.color = "#4ade80";
-        if (pnlCard) pnlCard.classList.remove("glow-win", "glow-loss");
-
-        document.getElementById("profitFactor").innerText = "0.00";
-        document.getElementById("riskReward").innerText = "0.00";
-        document.getElementById("expectancy").innerText = "$0.00";
-        document.getElementById("strategyScore").innerText = "0.0";
-        document.getElementById("streakBadge").innerText = "🔥 0 Day Streak";
-        document.getElementById("roiPercent").innerText = "ROI: +0.0%";
-        document.getElementById("winLossCount").innerText = "0W / 0L Days";
-        document.getElementById("avgTradesDay").innerText = "Avg 0.0 / day";
-
-        const avgWinEl = document.getElementById("avgWinText");
-        const avgLossEl = document.getElementById("avgLossText");
-        const payoffEl = document.getElementById("payoffBadge");
-        if (avgWinEl) avgWinEl.innerText = "+$0.00";
-        if (avgLossEl) avgLossEl.innerText = "-$0.00";
-        if (payoffEl) payoffEl.innerText = "PAYOFF 0.00R";
-
-        drawEquity([], []);
-        drawWin([]);
-        drawPnL([], []);
-        return;
-    }
-
-    let labels = [];
-    let pnlList = [];
-    let totalPnL = 0;
-    let totalTradesCount = 0;
-    let wins = 0;
-    let losses = 0;
-    let grossProfit = 0;
-    let grossLoss = 0;
-    let peak = 0;
-    let maxDD = 0;
-
-    let currentStreak = 0;
-    for (let i = data.length - 1; i >= 0; i--) {
-        if (Number(data[i].pnl) > 0) currentStreak++;
-        else break;
-    }
-
-    data.forEach(t => {
-        const pnl = Number(t.pnl);
-        const count = Number(t.trades_count || 1);
-
-        pnlList.push(pnl);
-        totalPnL += pnl;
-        totalTradesCount += count;
-        labels.push(t.date);
-
-        if (pnl > 0) {
-            wins++;
-            grossProfit += pnl;
-        } else if (pnl < 0) {
-            losses++;
-            grossLoss += Math.abs(pnl);
-        }
-
-        if (totalPnL > peak) peak = totalPnL;
-        const dd = peak - totalPnL;
-        if (dd > maxDD) maxDD = dd;
+function updateKPIsAndCharts() {
+    const scopeLabel = getScopeLabel(currentGlobalScope);
+    ["pnlScopeBadge", "winrateScopeBadge", "tradesScopeBadge", "ddScopeBadge"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.innerText = scopeLabel;
     });
 
-    const winrate = (wins / data.length) * 100;
-    const profitFactor = grossLoss > 0 ? (grossProfit / grossLoss) : grossProfit;
-    const avgWin = wins > 0 ? (grossProfit / wins) : 0;
-    const avgLoss = losses > 0 ? (grossLoss / losses) : 0;
-    const riskReward = avgLoss > 0 ? (avgWin / avgLoss) : avgWin;
-    const expectancy = ((wins / data.length) * avgWin) - ((losses / data.length) * avgLoss);
-
-    const pfScore = Math.min(profitFactor / 2, 1) * 40;
-    const wrScore = (winrate / 100) * 40;
-    const ddPenalty = peak > 0 ? Math.min(maxDD / peak, 1) * 20 : 0;
-    const strategyScore = Math.max(0, pfScore + wrScore + (20 - ddPenalty));
-
-    const currentBalance = capital + totalPnL;
-    const roi = capital > 0 ? (totalPnL / capital) * 100 : 0;
+    // Current Balance เป็นยอดเงินทุนสะสม + PnL ทั้งหมดเสมอ
+    const allTimePnL = currentTradesData.reduce((sum, t) => sum + Number(t.pnl), 0);
+    const currentBalance = cachedCapital + allTimePnL;
 
     const balanceElem = document.getElementById("totalBalance");
-    balanceElem.style.color = currentBalance >= 0 ? "#38bdf8" : "#f87171";
+    if (balanceElem) balanceElem.style.color = currentBalance >= 0 ? "#38bdf8" : "#f87171";
+    animateValue("totalBalance", currentBalance, "$", "", 2);
+
+    // Streak นับจากประวัติทั้งหมดล่าสุดย้อนหลัง
+    let currentStreak = 0;
+    for (let i = currentTradesData.length - 1; i >= 0; i--) {
+        if (Number(currentTradesData[i].pnl) > 0) currentStreak++;
+        else break;
+    }
+    document.getElementById("streakBadge").innerText = `🔥 ${currentStreak} Day Streak`;
+
+    const scopedTrades = getTradesForScope(currentGlobalScope);
+    const stats = computeStats(scopedTrades);
 
     const pnlElem = document.getElementById("totalPnL");
     const pnlCard = document.getElementById("pnlCardGlow");
-    pnlElem.style.color = totalPnL >= 0 ? "#4ade80" : "#f87171";
+    pnlElem.style.color = stats.totalPnL >= 0 ? "#4ade80" : "#f87171";
     pnlCard.classList.remove("glow-win", "glow-loss");
-    if (totalPnL > 0) pnlCard.classList.add("glow-win");
-    if (totalPnL < 0) pnlCard.classList.add("glow-loss");
+    if (stats.totalPnL > 0) pnlCard.classList.add("glow-win");
+    if (stats.totalPnL < 0) pnlCard.classList.add("glow-loss");
 
-    animateValue("totalBalance", currentBalance, "$", "", 2);
-    animateValue("totalPnL", totalPnL, "$", "", 2);
-    animateValue("winrate", winrate, "", "%", 1);
-    animateValue("totalTrades", totalTradesCount, "", "", 0);
-    animateValue("maxDD", maxDD, "$", "", 2);
+    animateValue("totalPnL", stats.totalPnL, "$", "", 2);
+    animateValue("winrate", stats.winrate, "", "%", 1);
+    animateValue("totalTrades", stats.totalTradesCount, "", "", 0);
+    animateValue("maxDD", stats.maxDD, "$", "", 2);
 
+    const roi = cachedCapital > 0 ? (stats.totalPnL / cachedCapital) * 100 : 0;
     document.getElementById("roiPercent").innerText = `ROI: ${roi >= 0 ? '+' : ''}${roi.toFixed(1)}%`;
-    document.getElementById("winLossCount").innerText = `${wins}W / ${losses}L Days`;
-    document.getElementById("avgTradesDay").innerText = `Avg ${(totalTradesCount / data.length).toFixed(1)} / day`;
-    document.getElementById("streakBadge").innerText = `🔥 ${currentStreak} Day Streak`;
+    document.getElementById("winLossCount").innerText = `${stats.wins}W / ${stats.losses}L Days`;
+    document.getElementById("avgTradesDay").innerText = scopedTrades.length > 0
+        ? `Avg ${(stats.totalTradesCount / scopedTrades.length).toFixed(1)} / day`
+        : "Avg 0.0 / day";
 
-    document.getElementById("profitFactor").innerText = profitFactor.toFixed(2);
-    document.getElementById("riskReward").innerText = riskReward.toFixed(2);
-    document.getElementById("expectancy").innerText = (expectancy >= 0 ? "$" : "-$") + Math.abs(expectancy).toFixed(2);
-    document.getElementById("strategyScore").innerText = strategyScore.toFixed(1);
+    document.getElementById("profitFactor").innerText = stats.profitFactor.toFixed(2);
+    document.getElementById("riskReward").innerText = stats.riskReward.toFixed(2);
+    document.getElementById("expectancy").innerText = (stats.expectancy >= 0 ? "$" : "-$") + Math.abs(stats.expectancy).toFixed(2);
+    document.getElementById("strategyScore").innerText = stats.strategyScore.toFixed(1);
 
     applyEquityFilterAndDraw();
-    drawWin(pnlList);
-    drawPnL(labels, pnlList);
+    drawWin(stats.pnlList);
+    drawPnLDistribution();
 
     if (document.getElementById("listContainer").style.display !== "none") {
         renderListView();
@@ -741,17 +1017,60 @@ function drawWin(pnlList) {
     });
 }
 
+function drawPnLDistribution() {
+    const scopedTrades = getTradesForScope(currentGlobalScope);
+
+    if (currentDistMode === "daily") {
+        const labels = scopedTrades.map(t => {
+            const p = t.date.split("-");
+            return p.length === 3 ? `${p[2]}/${p[1]}` : t.date;
+        });
+        const values = scopedTrades.map(t => Number(t.pnl));
+        drawPnL(labels, values);
+        return;
+    }
+
+    if (currentDistMode === "weekday") {
+        // 1=จ., 2=อ., 3=พ., 4=พฤ., 5=ศ.
+        const dayNames = ["จ.", "อ.", "พ.", "พฤ.", "ศ."];
+        const totals = [0, 0, 0, 0, 0];
+        scopedTrades.forEach(t => {
+            const dow = parseLocalDate(t.date).getDay();
+            if (dow >= 1 && dow <= 5) {
+                totals[dow - 1] += Number(t.pnl);
+            }
+        });
+        drawPnL(dayNames, totals);
+        return;
+    }
+
+    // Monthly breakdown (ใช้ข้อมูลทั้งหมดเสมอเพื่อให้เปรียบเทียบข้ามเดือนได้)
+    const monthMap = {};
+    currentTradesData.forEach(t => {
+        const key = String(t.date).slice(0, 7); // YYYY-MM
+        monthMap[key] = (monthMap[key] || 0) + Number(t.pnl);
+    });
+    const keys = Object.keys(monthMap).sort();
+    const labels = keys.map(k => {
+        const [y, m] = k.split("-").map(Number);
+        const dt = new Date(y, m - 1, 1);
+        return dt.toLocaleString("default", { month: "short" }) + " " + String(y).slice(2);
+    });
+    const values = keys.map(k => monthMap[k]);
+    drawPnL(labels, values);
+}
+
 function drawPnL(labels, data) {
     if (pnlChart) pnlChart.destroy();
     const ctx = document.getElementById("pnlChart")?.getContext("2d");
     if (!ctx) return;
 
-    const bestDay = data.length > 0 ? Math.max(...data, 0) : 0;
-    const worstDay = data.length > 0 ? Math.min(...data, 0) : 0;
+    const bestVal = data.length > 0 ? Math.max(...data, 0) : 0;
+    const worstVal = data.length > 0 ? Math.min(...data, 0) : 0;
     const bestEl = document.getElementById("bestDayBadge");
     const worstEl = document.getElementById("worstDayBadge");
-    if (bestEl) bestEl.innerText = `MAX +$${bestDay.toFixed(0)}`;
-    if (worstEl) worstEl.innerText = `MIN -$${Math.abs(worstDay).toFixed(0)}`;
+    if (bestEl) bestEl.innerText = `MAX +$${bestVal.toFixed(0)}`;
+    if (worstEl) worstEl.innerText = `MIN -$${Math.abs(worstVal).toFixed(0)}`;
 
     const winGrad = ctx.createLinearGradient(0, 0, 0, 220);
     winGrad.addColorStop(0, "rgba(34, 197, 94, 0.95)");
@@ -761,24 +1080,19 @@ function drawPnL(labels, data) {
     lossGrad.addColorStop(0, "rgba(239, 68, 68, 0.15)");
     lossGrad.addColorStop(1, "rgba(239, 68, 68, 0.95)");
 
-    const formattedLabels = labels.map(d => {
-        const p = d.split("-");
-        return p.length === 3 ? `${p[2]}/${p[1]}` : d;
-    });
-
     const barValuePlugin = {
         id: "barValuePlugin",
         afterDatasetsDraw(chart) {
             const { ctx } = chart;
             ctx.save();
-            ctx.font = "600 11px 'JetBrains Mono', monospace";
+            ctx.font = "600 10.5px 'JetBrains Mono', monospace";
             ctx.textAlign = "center";
 
             chart.getDatasetMeta(0).data.forEach((bar, index) => {
                 const val = data[index];
                 if (val === undefined) return;
                 const text = (val >= 0 ? "+$" : "-$") + Math.abs(val).toFixed(0);
-                ctx.fillStyle = val >= 0 ? "#4ade80" : "#f87171";
+                ctx.fillStyle = val > 0 ? "#4ade80" : val < 0 ? "#f87171" : "#64748b";
                 const yPos = val >= 0 ? bar.y - 8 : bar.y + 15;
                 ctx.fillText(text, bar.x, yPos);
             });
@@ -789,14 +1103,14 @@ function drawPnL(labels, data) {
     pnlChart = new Chart(ctx, {
         type: "bar",
         data: {
-            labels: formattedLabels,
+            labels,
             datasets: [{
                 data,
                 backgroundColor: data.map(v => v >= 0 ? winGrad : lossGrad),
-                borderColor: data.map(v => v >= 0 ? "#4ade80" : "#f87171"),
+                borderColor: data.map(v => v > 0 ? "#4ade80" : v < 0 ? "#f87171" : "#475569"),
                 borderWidth: 1.5,
                 borderRadius: 8,
-                maxBarThickness: 42
+                maxBarThickness: 46
             }]
         },
         plugins: [barValuePlugin],
@@ -816,9 +1130,9 @@ function drawPnL(labels, data) {
                 x: {
                     grid: { display: false },
                     ticks: {
-                        padding: 16,
+                        padding: 14,
                         color: "#cbd5e1",
-                        font: { family: "'JetBrains Mono', monospace" }
+                        font: { family: "'JetBrains Mono', monospace", size: 11 }
                     }
                 },
                 y: {
@@ -849,31 +1163,51 @@ function setShareTheme(themeName, btnEl) {
     if (btnEl) btnEl.classList.add("active");
 }
 
-function openSummaryModal() {
-    document.getElementById("summaryUsername").innerText = (user?.username || "TRADER").toUpperCase();
-    document.getElementById("summaryDate").innerText = document.getElementById("monthYear")?.innerText || "";
-
-    const totalPnLText = document.getElementById("totalPnL")?.innerText || "$0.00";
-    const sumPnLEl = document.getElementById("sumTotalPnL");
-    sumPnLEl.innerText = totalPnLText;
-    sumPnLEl.style.color = totalPnLText.includes("-") ? "#f87171" : "#4ade80";
-
-    document.getElementById("sumWinrate").innerText = document.getElementById("winrate")?.innerText || "0%";
-    document.getElementById("sumPF").innerText = document.getElementById("profitFactor")?.innerText || "0.00";
-    document.getElementById("sumTrades").innerText = document.getElementById("totalTrades")?.innerText || "0";
-    document.getElementById("sumMaxDD").innerText = document.getElementById("maxDD")?.innerText || "$0.00";
-
-    document.getElementById("summaryModal").style.display = "flex";
-    drawShareMiniChart();
+function setShareScope(scope, btnEl) {
+    currentShareScope = scope;
+    document.querySelectorAll(".scope-chip").forEach(c => c.classList.remove("active"));
+    if (btnEl) btnEl.classList.add("active");
+    renderSummaryCard();
 }
 
-function drawShareMiniChart() {
+function openSummaryModal() {
+    currentShareScope = currentGlobalScope;
+    document.getElementById("shareScopeMonth")?.classList.toggle("active", currentShareScope === "month");
+    document.getElementById("shareScopeAll")?.classList.toggle("active", currentShareScope === "all");
+
+    renderSummaryCard();
+    document.getElementById("summaryModal").style.display = "flex";
+}
+
+function renderSummaryCard() {
+    document.getElementById("summaryUsername").innerText = (user?.username || "TRADER").toUpperCase();
+    document.getElementById("summaryDate").innerText =
+        currentShareScope === "month"
+            ? (document.getElementById("monthYear")?.innerText || "")
+            : "ALL TIME";
+
+    const scoped = getTradesForScope(currentShareScope);
+    const stats = computeStats(scoped);
+
+    const sumPnLEl = document.getElementById("sumTotalPnL");
+    sumPnLEl.innerText = `${stats.totalPnL < 0 ? "-" : ""}$${Math.abs(stats.totalPnL).toFixed(2)}`;
+    sumPnLEl.style.color = stats.totalPnL < 0 ? "#f87171" : "#4ade80";
+
+    document.getElementById("sumWinrate").innerText = `${stats.winrate.toFixed(1)}%`;
+    document.getElementById("sumPF").innerText = stats.profitFactor.toFixed(2);
+    document.getElementById("sumTrades").innerText = `${stats.totalTradesCount}`;
+    document.getElementById("sumMaxDD").innerText = `$${stats.maxDD.toFixed(2)}`;
+
+    drawShareMiniChart(scoped);
+}
+
+function drawShareMiniChart(tradesList = currentTradesData) {
     if (shareMiniChart) shareMiniChart.destroy();
     const ctx = document.getElementById("shareMiniChart")?.getContext("2d");
     if (!ctx) return;
 
     let running = 0;
-    const points = currentTradesData.map(t => {
+    const points = tradesList.map(t => {
         running += Number(t.pnl);
         return running;
     });

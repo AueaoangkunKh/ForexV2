@@ -27,6 +27,11 @@
             </div>
 
             <div class="header-right">
+                <div class="scope-toggle" title="เลือกช่วงข้อมูลสำหรับ KPI และ List View">
+                    <button id="scopeBtnAll" class="scope-btn active" onclick="setGlobalScope('all')">ALL</button>
+                    <button id="scopeBtnMonth" class="scope-btn" onclick="setGlobalScope('month')">Month</button>
+                </div>
+
                 <div id="streakBadge" class="streak-badge" title="Current Winning Days Streak">
                     🔥 0 Day Streak
                 </div>
@@ -35,7 +40,6 @@
                     <span class="status-dot"></span>
                     <span>LIVE</span>
                 </div>
-
                 <button class="share-btn" onclick="openSummaryModal()">📸 Share</button>
                 <button class="reset-btn" onclick="resetTrades()">Reset</button>
                 <button class="logout-btn" onclick="logout()">Logout</button>
@@ -53,13 +57,14 @@
                 <div class="trans-btn-group">
                     <button class="trans-btn dep-btn" onclick="openTransactionModal('deposit')">➕ ฝาก</button>
                     <button class="trans-btn wth-btn" onclick="openTransactionModal('withdraw')">➖ ถอน</button>
+                    <button class="trans-btn hist-btn" onclick="openTransactionHistoryModal()" title="ประวัติฝาก-ถอน">📜 ประวัติ</button>
                 </div>
             </div>
 
             <div class="stat-card" id="pnlCardGlow">
                 <div class="stat-top">
                     <h3>Net Profit / Loss</h3>
-                    <span class="badge-tag">PNL</span>
+                    <span class="badge-tag" id="pnlScopeBadge">ALL</span>
                 </div>
                 <p id="totalPnL" class="mono-num">$0.00</p>
                 <span class="stat-sub" id="roiPercent">ROI: +0.0%</span>
@@ -68,7 +73,7 @@
             <div class="stat-card">
                 <div class="stat-top">
                     <h3>Winrate</h3>
-                    <span class="badge-tag">ACCURACY</span>
+                    <span class="badge-tag" id="winrateScopeBadge">ALL</span>
                 </div>
                 <p id="winrate" class="mono-num">0.0%</p>
                 <span class="stat-sub" id="winLossCount">0W / 0L Days</span>
@@ -77,7 +82,7 @@
             <div class="stat-card">
                 <div class="stat-top">
                     <h3>Total Executions</h3>
-                    <span class="badge-tag">VOLUME</span>
+                    <span class="badge-tag" id="tradesScopeBadge">ALL</span>
                 </div>
                 <p id="totalTrades" class="mono-num">0</p>
                 <span class="stat-sub" id="avgTradesDay">Avg 0.0 / day</span>
@@ -86,14 +91,14 @@
             <div class="stat-card">
                 <div class="stat-top">
                     <h3>Max Drawdown</h3>
-                    <span class="badge-tag">RISK</span>
+                    <span class="badge-tag" id="ddScopeBadge">ALL</span>
                 </div>
                 <p id="maxDD" class="mono-num" style="color: #f87171;">$0.00</p>
                 <span class="stat-sub">Peak to Valley</span>
             </div>
         </div>
 
-        <!-- 2x2 BALANCED GRID (ตามสัดส่วนรูปแรก) -->
+        <!-- 2x2 BALANCED GRID -->
         <div class="quad-grid">
             <!-- 1. TOP-LEFT: EQUITY CURVE -->
             <div class="card">
@@ -166,16 +171,23 @@
                 </div>
             </div>
 
-            <!-- 3. BOTTOM-LEFT: DAILY PNL DISTRIBUTION -->
+            <!-- 3. BOTTOM-LEFT: PNL DISTRIBUTION (DAILY / WEEKDAY / MONTHLY) -->
             <div class="card">
-                <div class="card-header-flex">
+                <div class="card-header-flex chart-card-head">
                     <div>
-                        <h2>📊 Daily PnL Distribution</h2>
-                        <p class="card-desc">Net daily profit & loss breakdown</p>
+                        <h2 id="distChartTitle">📊 Daily PnL Distribution</h2>
+                        <p class="card-desc" id="distChartDesc">Net daily profit & loss breakdown</p>
                     </div>
-                    <div class="best-worst-pills">
-                        <span class="bw-pill win" id="bestDayBadge">MAX +$0</span>
-                        <span class="bw-pill loss" id="worstDayBadge">MIN -$0</span>
+                    <div class="dist-head-right">
+                        <div class="chart-mode-toggle">
+                            <button class="chart-mode-btn active" onclick="setDistChartMode('daily', this)">Daily</button>
+                            <button class="chart-mode-btn" onclick="setDistChartMode('weekday', this)">จ.–ศ.</button>
+                            <button class="chart-mode-btn" onclick="setDistChartMode('monthly', this)">Monthly</button>
+                        </div>
+                        <div class="best-worst-pills">
+                            <span class="bw-pill win" id="bestDayBadge">MAX +$0</span>
+                            <span class="bw-pill loss" id="worstDayBadge">MIN -$0</span>
+                        </div>
                     </div>
                 </div>
                 <div class="chart-wrapper-sub">
@@ -209,9 +221,20 @@
                         <div class="weekend-header">ส.</div>
                     </div>
                     <div class="calendar" id="calendar"></div>
+
+                    <!-- WEEKLY SUMMARY & MONTH TOTAL -->
+                    <div class="cal-summary-panel">
+                        <div class="weekly-summary-row" id="weeklySummaryRow"></div>
+                        <div class="month-summary-bar" id="monthSummaryBar">
+                            <span id="monthSummaryLabel">เดือนนี้</span>
+                            <strong id="monthSummaryPnL" class="mono-num">$0.00</strong>
+                            <span id="monthSummaryMeta" class="mono-num">0W / 0L • 0 trades</span>
+                        </div>
+                    </div>
                 </div>
 
                 <div id="listContainer" style="display: none;">
+                    <div class="list-scope-note" id="listScopeNote">Showing: ALL TIME</div>
                     <div class="trade-list-header">
                         <span>วันที่</span>
                         <span>PnL ($)</span>
@@ -249,11 +272,30 @@
     <div class="modal" id="transactionModal">
         <div class="modal-content">
             <h2 id="transModalTitle">ฝากเงิน</h2>
-            <p style="opacity: 0.7; font-size: 12px; margin-bottom: 12px;">ระบุจำนวนเงินที่ต้องการทำรายการ</p>
-            <input id="transAmountInput" placeholder="Enter amount ($)" type="number" step="any" min="0.01">
+            <p style="opacity: 0.7; font-size: 12px; margin-bottom: 12px;">ระบุวันที่และจำนวนเงินที่ต้องการทำรายการ</p>
+            <div class="modal-field">
+                <label for="transDateInput">วันที่ทำรายการ</label>
+                <input id="transDateInput" type="date">
+            </div>
+            <div class="modal-field" style="margin-top: 10px;">
+                <label for="transAmountInput">จำนวนเงิน ($)</label>
+                <input id="transAmountInput" placeholder="Enter amount ($)" type="number" step="any" min="0.01">
+            </div>
             <div class="modal-buttons" style="margin-top: 16px;">
                 <button class="save" onclick="saveTransaction()">Save</button>
                 <button class="cancel" onclick="closeTransactionModal()">Cancel</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- TRANSACTION HISTORY MODAL -->
+    <div class="modal" id="transHistoryModal">
+        <div class="modal-content history-modal-box">
+            <h2>📜 ประวัติฝาก-ถอน</h2>
+            <p id="transHistorySummary" class="mono-num" style="margin-bottom: 12px;">รวมฝาก $0.00 • รวมถอน $0.00</p>
+            <div id="transHistoryList" class="trans-history-list"></div>
+            <div class="modal-buttons" style="margin-top: 16px;">
+                <button class="cancel" onclick="closeTransactionHistoryModal()">Close</button>
             </div>
         </div>
     </div>
@@ -266,6 +308,18 @@
             <div class="modal-buttons">
                 <button class="delete" id="confirmDeleteBtn">Delete</button>
                 <button class="cancel" id="cancelDeleteBtn">Cancel</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- DELETE TRANSACTION CONFIRM -->
+    <div class="modal" id="confirmTransDeleteModal">
+        <div class="modal-content">
+            <h2>ลบรายการฝาก-ถอน</h2>
+            <p id="confirmTransDeleteText">ยืนยันการลบรายการนี้?</p>
+            <div class="modal-buttons">
+                <button class="delete" id="confirmTransDeleteBtn">Delete</button>
+                <button class="cancel" onclick="closeConfirmTransDeleteModal()">Cancel</button>
             </div>
         </div>
     </div>
@@ -289,12 +343,19 @@
     <div class="modal" id="summaryModal">
         <div class="modal-content summary-modal-box">
             <h2 style="margin-bottom: 4px; font-size: 18px;">Performance Certificate</h2>
-            <p style="margin-bottom: 12px; font-size: 12px; opacity: 0.6;">เลือกธีมการ์ดแล้วกด Copy เพื่อแชร์</p>
+            <p style="margin-bottom: 10px; font-size: 12px; opacity: 0.6;">เลือกช่วงเวลาและธีมการ์ดแล้วกด Copy เพื่อแชร์</p>
 
-            <div class="card-theme-bar">
-                <button class="theme-chip active" onclick="setShareTheme('cyber', this)">🌌 Cyber Dark</button>
-                <button class="theme-chip" onclick="setShareTheme('gold', this)">👑 Gold VIP</button>
-                <button class="theme-chip" onclick="setShareTheme('minimal', this)">🤍 Obsidian Clean</button>
+            <div class="share-controls-row">
+                <div class="share-scope-bar">
+                    <button id="shareScopeMonth" class="scope-chip" onclick="setShareScope('month', this)">📅 Month</button>
+                    <button id="shareScopeAll" class="scope-chip active" onclick="setShareScope('all', this)">🌐 ALL</button>
+                </div>
+
+                <div class="card-theme-bar">
+                    <button class="theme-chip active" onclick="setShareTheme('cyber', this)">🌌 Cyber</button>
+                    <button class="theme-chip" onclick="setShareTheme('gold', this)">👑 Gold</button>
+                    <button class="theme-chip" onclick="setShareTheme('minimal', this)">🤍 Obsidian</button>
+                </div>
             </div>
 
             <div id="summaryCard" class="summary-card-export theme-cyber">
@@ -308,7 +369,7 @@
                             <div class="summary-sub-tag">VERIFIED JOURNAL</div>
                         </div>
                     </div>
-                    <div id="summaryDate" class="summary-date">Nov 2026</div>
+                    <div id="summaryDate" class="summary-date">ALL TIME</div>
                 </div>
 
                 <div class="summary-main-stat">
