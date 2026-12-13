@@ -1290,7 +1290,7 @@ function escapeHtml(str) {
 function getCurrentWeekdaysTH() {
     const now = new Date();
     const day = now.getDay(); // 0=Sun..6=Sat
-    const mondayOffset = day === 0 ? -6 : 1 - day;
+    const mondayOffset = day === 0 ? 1 : day === 6 ? 2 : 1 - day;
     const monday = new Date(now);
     monday.setDate(now.getDate() + mondayOffset);
 
@@ -1362,9 +1362,18 @@ function refreshNewsAnalysis() {
     fetchNewsAnalysis(selectedNewsDate, true);
 }
 
+const clientNewsCache = new Map();
+
 async function fetchNewsAnalysis(dateStr, forceRefresh = false) {
     const bodyEl = document.getElementById("newsModalBody");
     if (!bodyEl) return;
+
+    if (!forceRefresh && clientNewsCache.has(dateStr)) {
+        const cached = clientNewsCache.get(dateStr);
+        if (Array.isArray(cached.availableDays)) renderNewsDayTabs(cached.availableDays);
+        renderNewsModalContent(cached);
+        return;
+    }
 
     bodyEl.innerHTML = `<div class="news-loading">⏳ กำลังดึงข่าวกล่องแดงวันที่ ${escapeHtml(dateStr)} และวิเคราะห์แนวโน้มด้วย AI...</div>`;
 
@@ -1381,6 +1390,7 @@ async function fetchNewsAnalysis(dateStr, forceRefresh = false) {
             renderNewsDayTabs(data.availableDays);
         }
 
+        clientNewsCache.set(dateStr, data);
         renderNewsModalContent(data);
     } catch (err) {
         bodyEl.innerHTML = `
