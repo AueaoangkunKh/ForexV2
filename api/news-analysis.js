@@ -79,7 +79,94 @@ function formatTimeTH(dateObj) {
     }).format(dateObj) + " น.";
 }
 
-function buildFallbackResponse(selectedDate, allRedEvents, availableDays, reason) {
+
+const EXTERNAL_RSS_URLS = [
+    "https://news.google.com/rss/search?q=(XAUUSD+OR+gold+price+OR+Federal+Reserve+OR+US+dollar+DXY)+when:2d&hl=en-US&gl=US&ceid=US:en"
+];
+let extNewsCache = { ts: 0, items: [] };
+
+function decodeXmlEntities(str = "") {
+    return str
+        .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+        .replace(/&amp;/g, "&")
+        .replace(/&lt;/g, "<")
+        .replace(/&gt;/g, ">")
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;|&apos;/g, "'")
+        .trim();
+}
+
+async function getExternalMacroHeadlines(forceRefresh = false) {
+    const isFresh = extNewsCache.items.length > 0 && (Date.now() - extNewsCache.ts) < FF_CACHE_TTL_MS;
+    if (!forceRefresh && isFresh) return extNewsCache.items;
+
+    const items = [];
+    for (const rssUrl of EXTERNAL_RSS_URLS) {
+        try {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 3500);
+            const res = await fetch(rssUrl, {
+                signal: controller.signal,
+                headers: { "User-Agent": "Mozilla/5.0 (compatible; TradingTerminal/2.0)" }
+            });
+            clearTimeout(timer);
+            if (!res.ok) continue;
+            const xml = await res.text();
+            const matches = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)].slice(0, 6);
+            for (const m of matches) {
+                const block = m[1];
+                const titleMatch = block.match(/<title>([\s\S]*?)<\/title>/);
+                const pubMatch = block.match(/<pubDate>([\s\S]*?)<\/pubDate>/);
+                const sourceMatch = block.match(/<source[^>]*>([\s\S]*?)<\/source>/);
+                if (!titleMatch) continue;
+                const title = decodeXmlEntities(titleMatch[1]);
+                const source = sourceMatch ? decodeXmlEntities(sourceMatch[1]) : "";
+                const pubDate = pubMatch ? decodeXmlEntities(pubMatch[1]) : "";
+                if (title) items.push({ title, source, pubDate });
+            }
+        } catch {
+            // Silent fallback if RSS times out
+        }
+    }
+
+    if (items.length > 0) {
+        extNewsCache = { ts: Date.now(), items: items.slice(0, 6) };
+    }
+    return extNewsCache.items;
+}
+
+function normalizeProbabilities(raw, hasRedNews) {
+    const fallback = hasRedNews
+        ? { bearish: 35, bullish: 35, choppy: 30 }
+        : { bearish: 25, bullish: 25, choppy: 50 };
+
+    if (!raw || typeof raw !== "object") return fallback;
+
+    let bearish = Math.max(0, Number(raw.bearish));
+    let bullish = Math.max(0, Number(raw.bullish));
+    let choppy = Math.max(0, Number(raw.choppy));
+
+    if (!Number.isFinite(bearish) || !Number.isFinite(bullish) || !Number.isFinite(choppy)) {
+        return fallback;
+    }
+
+    const total = bearish + bullish + choppy;
+    if (total <= 0) return fallback;
+
+    bearish = Math.round((bearish / total) * 100);
+    bullish = Math.round((bullish / total) * 100);
+    choppy = 100 - bearish - bullish;
+
+    if (choppy < 0) {
+        if (bearish >= bullish) bearish += choppy;
+        else bullish += choppy;
+        choppy = 0;
+    }
+
+    return { bearish, bullish, choppy };
+}
+
+function buildFallbackResponse(selectedDate, allRedEvents, availableDays, reason, externalHeadlines = []) {
     const dayEvents = allRedEvents.filter(e => e.dateTH === selectedDate);
     return {
         date: selectedDate,
@@ -98,6 +185,11 @@ function buildFallbackResponse(selectedDate, allRedEvents, availableDays, reason
         nasdaqBias: dayEvents.length > 0 ? "ระวังความผันผวนช่วง NY" : "ตามโครงสร้างเทคนิค",
         btcBias: dayEvents.length > 0 ? "เฝ้าระวัง USD/Yield" : "ตามโครงสร้างเทคนิค",
         cautionWindow: dayEvents.length > 0 ? dayEvents.map(e => e.timeTH).slice(0, 3).join(", ") : "-",
+        probabilities: normalizeProbabilities(null, dayEvents.length > 0),
+        probabilityReason: dayEvents.length > 0
+            ? "ค่าประมาณเบื้องต้นระหว่างรอผลวิเคราะห์จาก AI"
+            : "ไม่มีข่าวกล่องแดง USD — ประเมินโอกาสตลาดแกว่งตัวในกรอบ (Choppy) สูงกว่า",
+        externalHeadlines,
         events: dayEvents.map(e => ({
             title: e.title,
             country: e.country,
@@ -112,7 +204,7 @@ function buildFallbackResponse(selectedDate, allRedEvents, availableDays, reason
     };
 }
 
-async function callGeminiAnalysis(selectedDate, dayEvents) {
+async function callGeminiAnalysis(selectedDate, dayEvents, externalHeadlines = []) {
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
         return { ok: false, reason: "ยังไม่ได้ตั้งค่า GEMINI_API_KEY ใน Vercel Environment Variables" };
@@ -131,15 +223,32 @@ async function callGeminiAnalysis(selectedDate, dayEvents) {
         previous: e.previous || "N/A"
     }));
 
-    const prompt = `คุณคือนักวิเคราะห์ข่าวเศรษฐกิจมหภาคสำหรับเทรดเดอร์ Forex / Gold (XAUUSD) / NASDAQ-100 (NQ1!) / BTCUSD
-วิเคราะห์เฉพาะข่าวกล่องแดง (High Impact) ของ Forex Factory ประจำวันที่ ${selectedDate} (เวลาประเทศไทย UTC+7):
-${JSON.stringify(eventsPayload, null, 2)}
+    const extPayload = externalHeadlines.map(h => `- ${h.title}${h.source ? ` (${h.source})` : ""}`).join("\n") || "(ไม่มีพาดหัวข่าวภายนอกเพิ่มเติม)";
+
+    const prompt = `คุณคือนักวิเคราะห์ข่าวเศรษฐกิจมหภาคสำหรับเทรดเดอร์ Gold (XAUUSD) / USD / NASDAQ-100 (NQ1!) / BTCUSD
+ให้น้ำหนักกับ "ข่าว" เป็นหลัก โดยรวมทั้ง:
+1) ข่าวใน (ตารางข่าวกล่องแดง USD High Impact จาก Forex Factory ประจำวันที่ ${selectedDate} เวลาไทย UTC+7):
+${eventsPayload.length > 0 ? JSON.stringify(eventsPayload, null, 2) : "[] (ไม่มีข่าวกล่องแดง USD ในวันนี้)"}
+
+2) ข่าวนอก (พาดหัวข่าวล่าสุดที่เกี่ยวกับ XAUUSD, Gold, Federal Reserve, DXY):
+${extPayload}
+
+จงประเมินความน่าจะเป็นของทิศทางราคา XAUUSD / ตลาดอิงตามน้ำหนักข่าวทั้งหมด (รวมกันต้องเท่ากับ 100 พอดี) โดยคำนึงถึง:
+- เปรียบเทียบ Forecast vs Previous ของข่าวกล่องแดง USD (ถ้ามี)
+- โทนข่าวภายนอก (Fed hawkish/dovish, geopolitics, safe-haven, DXY, yields)
+- หากไม่มีข่าวกล่องแดงและข่าวนอกเงียบ ให้เพิ่มเปอร์เซ็นต์ choppy ให้เหมาะสม
 
 ตอบเป็นภาษาไทย กระชับ ตรงประเด็น และส่งกลับเป็น JSON เท่านั้นตามโครงสร้างนี้:
 {
   "overallSentiment": "BULLISH" | "BEARISH" | "VOLATILE" | "NEUTRAL",
   "dailyBias": "สรุปแนวโน้มหลักของวันสั้นๆ 1 บรรทัด",
   "summary": "สรุปภาพรวมความเสี่ยงและทิศทางตลาด 2-3 ประโยค",
+  "probabilities": {
+    "bearish": 0,
+    "bullish": 0,
+    "choppy": 0
+  },
+  "probabilityReason": "เหตุผลสั้นๆ 1 ประโยคว่าทำไมให้เปอร์เซ็นต์แบบนี้ โดยอิงทั้งข่าวในและข่าวนอก",
   "goldBias": "แนวโน้ม XAUUSD แบบสั้น เช่น ย่อซื้อ / ระวังแรงเทขาย / สวิงสองทาง",
   "nasdaqBias": "แนวโน้ม NQ1! แบบสั้น",
   "btcBias": "แนวโน้ม BTCUSD แบบสั้น",
@@ -213,8 +322,11 @@ export default async function handler(req, res) {
             return res.status(200).json({ ...cached.payload, cached: true });
         }
 
-        // Fetch Forex Factory weekly JSON using shared 15-min cache to avoid HTTP 429
-        const { events: allRedEvents } = await getForexFactoryRedEvents(false);
+        // Fetch Forex Factory weekly JSON & external macro headlines in parallel (both cached 15 min)
+        const [{ events: allRedEvents }, externalHeadlines] = await Promise.all([
+            getForexFactoryRedEvents(false),
+            getExternalMacroHeadlines(forceRefresh)
+        ]);
 
         // Count red-folder events per day for dot indicators in UI
         const dayCounts = {};
@@ -235,20 +347,16 @@ export default async function handler(req, res) {
             return a.timestamp - b.timestamp;
         });
 
-        if (dayEvents.length === 0) {
-            const emptyPayload = buildFallbackResponse(requestedDay, allRedEvents, availableDays, null);
-            emptyPayload.aiEnabled = true;
-            emptyPayload.dailyBias = "ไม่มีข่าวกล่องแดง USD (High Impact) ในวันนี้";
-            emptyPayload.summary = "ตาราง Forex Factory ไม่พบข่าวกล่องแดง USD ในวันที่เลือก แนวโน้มราคามักวิ่งตามโครงสร้างเทคนิคและสภาพคล่องของ Session ปกติ";
-            memoryCache.set(cacheKey, { ts: Date.now(), payload: emptyPayload });
-            return res.status(200).json(emptyPayload);
-        }
-
-        const aiResult = await callGeminiAnalysis(requestedDay, dayEvents);
+        // Call Gemini even if there are no USD red-folder events, so external macro headlines still drive probabilities
+        const aiResult = await callGeminiAnalysis(requestedDay, dayEvents, externalHeadlines);
         let payload;
 
         if (!aiResult.ok) {
-            payload = buildFallbackResponse(requestedDay, allRedEvents, availableDays, aiResult.reason);
+            payload = buildFallbackResponse(requestedDay, allRedEvents, availableDays, aiResult.reason, externalHeadlines);
+            if (dayEvents.length === 0) {
+                payload.dailyBias = "ไม่มีข่าวกล่องแดง USD (High Impact) ในวันนี้";
+                payload.summary = "ตาราง Forex Factory ไม่พบข่าวกล่องแดง USD ในวันที่เลือก แนวโน้มราคามักวิ่งตามโครงสร้างเทคนิคและข่าวนอก";
+            }
         } else {
             const ai = aiResult.data;
             const aiEvents = Array.isArray(ai.events) ? ai.events : [];
@@ -283,6 +391,9 @@ export default async function handler(req, res) {
                 nasdaqBias: ai.nasdaqBias || "-",
                 btcBias: ai.btcBias || "-",
                 cautionWindow: ai.cautionWindow || "-",
+                probabilities: normalizeProbabilities(ai.probabilities, dayEvents.length > 0),
+                probabilityReason: ai.probabilityReason || "ประเมินจากข่าวกล่องแดง USD และกระแสข่าวเศรษฐกิจภายนอก",
+                externalHeadlines,
                 events: mergedEvents
             };
         }
