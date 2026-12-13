@@ -37,7 +37,7 @@ async function getForexFactoryRedEvents(forceRefresh = false) {
 
     const rawEvents = await ffRes.json();
     const allRedEvents = (Array.isArray(rawEvents) ? rawEvents : [])
-        .filter(e => String(e.impact || "").toLowerCase() === "high")
+        .filter(e => String(e.impact || "").toLowerCase() === "high" && String(e.country || "").toUpperCase() === "USD")
         .map(e => {
             const dt = new Date(e.date);
             return {
@@ -238,8 +238,8 @@ export default async function handler(req, res) {
         if (dayEvents.length === 0) {
             const emptyPayload = buildFallbackResponse(requestedDay, allRedEvents, availableDays, null);
             emptyPayload.aiEnabled = true;
-            emptyPayload.dailyBias = "ไม่มีข่าวกล่องแดง (High Impact) ในวันนี้";
-            emptyPayload.summary = "ตาราง Forex Factory ไม่พบข่าวกล่องแดงในวันที่เลือก แนวโน้มราคามักวิ่งตามโครงสร้างเทคนิคและสภาพคล่องของ Session ปกติ";
+            emptyPayload.dailyBias = "ไม่มีข่าวกล่องแดง USD (High Impact) ในวันนี้";
+            emptyPayload.summary = "ตาราง Forex Factory ไม่พบข่าวกล่องแดง USD ในวันที่เลือก แนวโน้มราคามักวิ่งตามโครงสร้างเทคนิคและสภาพคล่องของ Session ปกติ";
             memoryCache.set(cacheKey, { ts: Date.now(), payload: emptyPayload });
             return res.status(200).json(emptyPayload);
         }
