@@ -184,7 +184,7 @@ function buildFallbackResponse(selectedDate, allRedEvents, availableDays, reason
         goldBias: dayEvents.length > 0 ? "ระวังความผันผวนช่วงข่าวออก" : "ตามโครงสร้างเทคนิค",
         nasdaqBias: dayEvents.length > 0 ? "ระวังความผันผวนช่วง NY" : "ตามโครงสร้างเทคนิค",
         btcBias: dayEvents.length > 0 ? "เฝ้าระวัง USD/Yield" : "ตามโครงสร้างเทคนิค",
-        cautionWindow: dayEvents.length > 0 ? dayEvents.map(e => e.timeTH).slice(0, 3).join(", ") : "-",
+        cautionWindow: dayEvents.length > 0 ? [...new Set(dayEvents.map(e => e.timeTH))].slice(0, 3).join(", ") : "-",
         probabilities: normalizeProbabilities(null, dayEvents.length > 0),
         probabilityReason: dayEvents.length > 0
             ? "ค่าประมาณเบื้องต้นระหว่างรอผลวิเคราะห์จาก AI"
@@ -199,7 +199,7 @@ function buildFallbackResponse(selectedDate, allRedEvents, availableDays, reason
             biasLabel: "HIGH IMPACT",
             volatilityLevel: "HIGH",
             affectedPairs: e.country === "USD" ? "XAUUSD, NQ1!, BTCUSD" : `${e.country} Pairs`,
-            likelyScenario: "รอตั้งค่า GEMINI_API_KEY บน Vercel หรือกดรีเฟรชใหม่อีกครั้งเพื่อดูบทวิเคราะห์"
+            likelyScenario: "ไม่สามารถเรียกใช้ AI วิเคราะห์ได้ชั่วคราว (เซิร์ฟเวอร์อาจหนาแน่น) กด Refresh ใหม่อีกครั้งได้เลยครับ"
         }))
     };
 }
@@ -212,8 +212,9 @@ async function callGeminiAnalysis(selectedDate, dayEvents, externalHeadlines = [
 
     const modelsToTry = [
         process.env.GEMINI_MODEL || "gemini-3.8-flash",
-        "gemini-2.5-flash"
-    ].filter((m, idx, arr) => m && arr.indexOf(m) === idx);
+        "gemini-3.8-flash",
+        "gemini-3.6-flash"
+    ].filter(Boolean);
 
     const eventsPayload = dayEvents.map(e => ({
         title: e.title,
@@ -265,9 +266,10 @@ ${extPayload}
 }
 ห้ามใช้คำรับประกันผลกำไรหรือความแน่นอน 100% ให้ใช้ถ้อยคำเชิงแนวโน้มและความน่าจะเป็นเท่านั้น`;
 
-    let lastError = "Gemini API error";
+    const errors = [];
 
-    for (const model of modelsToTry) {
+    for (let i = 0; i < modelsToTry.length; i++) {
+        const model = modelsToTry[i];
         try {
             const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
             const response = await fetch(url, {
@@ -286,7 +288,10 @@ ${extPayload}
             });
 
             if (!response.ok) {
-                lastError = `Gemini ${model} HTTP ${response.status}`;
+                errors.push(`${model}: HTTP ${response.status}`);
+                if (response.status === 503 && i < modelsToTry.length - 1) {
+                    await new Promise(r => setTimeout(r, 800));
+                }
                 continue;
             }
 
@@ -296,17 +301,17 @@ ${extPayload}
             const parsed = JSON.parse(cleaned);
             return { ok: true, model, data: parsed };
         } catch (err) {
-            lastError = err?.message || lastError;
+            errors.push(`${model}: ${err?.message || "error"}`);
         }
     }
 
-    return { ok: false, reason: lastError };
+    return { ok: false, reason: errors.join(" | ") || "Gemini API error" };
 }
 
 export default async function handler(req, res) {
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
-    res.setHeader("Cache-Control", "s-maxage=600, stale-while-revalidate=300");
+    res.setHeader("Cache-Control", req.query.refresh === "1" ? "no-store" : "s-maxage=600, stale-while-revalidate=300");
 
     if (req.method === "OPTIONS") return res.status(200).end();
 
