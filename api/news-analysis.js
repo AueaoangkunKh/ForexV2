@@ -4,9 +4,60 @@
 
 const FF_CALENDAR_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json";
 const TH_TIMEZONE = "Asia/Bangkok";
-const CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes for AI analysis per day
+const FF_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes for Forex Factory raw feed (prevents HTTP 429)
 
 const memoryCache = new Map();
+let ffFeedCache = { ts: 0, events: null };
+
+async function getForexFactoryRedEvents(forceRefresh = false) {
+    const isFresh = ffFeedCache.events && (Date.now() - ffFeedCache.ts) < FF_CACHE_TTL_MS;
+    if (!forceRefresh && isFresh) {
+        return { events: ffFeedCache.events, fromCache: true };
+    }
+
+    const ffRes = await fetch(FF_CALENDAR_URL, {
+        headers: {
+            "User-Agent": "Mozilla/5.0 (compatible; TradingTerminal/2.0)",
+            "Accept": "application/json"
+        }
+    });
+
+    if (!ffRes.ok) {
+        // If rate-limited (429) or temporarily unavailable, fall back to stale cache if we have one
+        if (ffFeedCache.events) {
+            return { events: ffFeedCache.events, fromCache: true, stale: true };
+        }
+        throw new Error(
+            ffRes.status === 429
+                ? "Forex Factory จำกัดจำนวนการดึงข้อมูลชั่วคราว (HTTP 429) กรุณารอ 2–5 นาทีแล้วกด Refresh อีกครั้ง"
+                : `ไม่สามารถดึงข้อมูล Forex Factory ได้ (HTTP ${ffRes.status})`
+        );
+    }
+
+    const rawEvents = await ffRes.json();
+    const allRedEvents = (Array.isArray(rawEvents) ? rawEvents : [])
+        .filter(e => String(e.impact || "").toLowerCase() === "high")
+        .map(e => {
+            const dt = new Date(e.date);
+            return {
+                title: e.title || "Untitled Event",
+                country: String(e.country || "").toUpperCase(),
+                impact: "High",
+                forecast: e.forecast || "-",
+                previous: e.previous || "-",
+                rawDate: e.date,
+                timestamp: isNaN(dt) ? 0 : dt.getTime(),
+                dateTH: isNaN(dt) ? "" : formatDateKeyInTH(dt),
+                timeTH: isNaN(dt) ? "-" : formatTimeTH(dt)
+            };
+        })
+        .filter(e => e.dateTH)
+        .sort((a, b) => a.timestamp - b.timestamp);
+
+    ffFeedCache = { ts: Date.now(), events: allRedEvents };
+    return { events: allRedEvents, fromCache: false };
+}
 
 function formatDateKeyInTH(dateObj) {
     const parts = new Intl.DateTimeFormat("en-CA", {
@@ -162,36 +213,8 @@ export default async function handler(req, res) {
             return res.status(200).json({ ...cached.payload, cached: true });
         }
 
-        // Fetch Forex Factory weekly JSON
-        const ffRes = await fetch(FF_CALENDAR_URL, {
-            headers: { "User-Agent": "TradingTerminal/2.0" }
-        });
-
-        if (!ffRes.ok) {
-            return res.status(502).json({
-                error: `ไม่สามารถดึงข้อมูล Forex Factory ได้ (HTTP ${ffRes.status})`
-            });
-        }
-
-        const rawEvents = await ffRes.json();
-        const allRedEvents = (Array.isArray(rawEvents) ? rawEvents : [])
-            .filter(e => String(e.impact || "").toLowerCase() === "high")
-            .map(e => {
-                const dt = new Date(e.date);
-                return {
-                    title: e.title || "Untitled Event",
-                    country: String(e.country || "").toUpperCase(),
-                    impact: "High",
-                    forecast: e.forecast || "-",
-                    previous: e.previous || "-",
-                    rawDate: e.date,
-                    timestamp: isNaN(dt) ? 0 : dt.getTime(),
-                    dateTH: isNaN(dt) ? "" : formatDateKeyInTH(dt),
-                    timeTH: isNaN(dt) ? "-" : formatTimeTH(dt)
-                };
-            })
-            .filter(e => e.dateTH)
-            .sort((a, b) => a.timestamp - b.timestamp);
+        // Fetch Forex Factory weekly JSON using shared 15-min cache to avoid HTTP 429
+        const { events: allRedEvents } = await getForexFactoryRedEvents(false);
 
         // Count red-folder events per day for dot indicators in UI
         const dayCounts = {};
