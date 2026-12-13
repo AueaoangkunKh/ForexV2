@@ -1072,11 +1072,12 @@ function drawPnL(labels, data) {
     if (bestEl) bestEl.innerText = `MAX +$${bestVal.toFixed(0)}`;
     if (worstEl) worstEl.innerText = `MIN -$${Math.abs(worstVal).toFixed(0)}`;
 
-    const winGrad = ctx.createLinearGradient(0, 0, 0, 220);
+    const gradH = ctx.canvas.clientHeight || 360;
+    const winGrad = ctx.createLinearGradient(0, 0, 0, gradH);
     winGrad.addColorStop(0, "rgba(34, 197, 94, 0.95)");
     winGrad.addColorStop(1, "rgba(34, 197, 94, 0.15)");
 
-    const lossGrad = ctx.createLinearGradient(0, 0, 0, 220);
+    const lossGrad = ctx.createLinearGradient(0, 0, 0, gradH);
     lossGrad.addColorStop(0, "rgba(239, 68, 68, 0.15)");
     lossGrad.addColorStop(1, "rgba(239, 68, 68, 0.95)");
 
@@ -1117,7 +1118,7 @@ function drawPnL(labels, data) {
         options: {
             responsive: true,
             maintainAspectRatio: false,
-            layout: { padding: { top: 24, bottom: 8 } },
+            layout: { padding: { top: 20, bottom: 2 } },
             plugins: {
                 legend: { display: false },
                 tooltip: {
@@ -1130,7 +1131,7 @@ function drawPnL(labels, data) {
                 x: {
                     grid: { display: false },
                     ticks: {
-                        padding: 14,
+                        padding: 8,
                         color: "#cbd5e1",
                         font: { family: "'JetBrains Mono', monospace", size: 11 }
                     }
@@ -1269,4 +1270,192 @@ function showToast(text, type = "success") {
     toast.classList.remove("success", "error");
     toast.classList.add(type, "show");
     setTimeout(() => toast.classList.remove("show"), 2800);
+}
+
+/* ======================
+   AI RED FOLDER NEWS (FOREX FACTORY)
+====================== */
+let selectedNewsDate = null;
+let cachedNewsDayCounts = {};
+
+function escapeHtml(str) {
+    return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+}
+
+function getCurrentWeekdaysTH() {
+    const now = new Date();
+    const day = now.getDay(); // 0=Sun..6=Sat
+    const mondayOffset = day === 0 ? -6 : 1 - day;
+    const monday = new Date(now);
+    monday.setDate(now.getDate() + mondayOffset);
+
+    const names = ["จ.", "อ.", "พ.", "พฤ.", "ศ."];
+    const days = [];
+    for (let i = 0; i < 5; i++) {
+        const d = new Date(monday);
+        d.setDate(monday.getDate() + i);
+        days.push({
+            date: getLocalDateStr(d),
+            label: `${names[i]} ${d.getDate()}/${d.getMonth() + 1}`
+        });
+    }
+    return days;
+}
+
+function renderNewsDayTabs(availableDays = []) {
+    const container = document.getElementById("newsDayTabs");
+    if (!container) return;
+
+    const countMap = { ...cachedNewsDayCounts };
+    availableDays.forEach(item => {
+        if (item?.date) countMap[item.date] = item.count;
+    });
+    cachedNewsDayCounts = countMap;
+
+    const weekdays = getCurrentWeekdaysTH();
+    container.innerHTML = weekdays.map(d => {
+        const cnt = countMap[d.date] || 0;
+        const activeCls = d.date === selectedNewsDate ? "active" : "";
+        const dotText = cnt > 0 ? `🔴 ${cnt} ข่าว` : "–";
+        return `
+            <button type="button" class="news-day-tab ${activeCls}" onclick="selectNewsDay('${d.date}')">
+                <span>${d.label}</span>
+                <span class="red-count-dot">${dotText}</span>
+            </button>
+        `;
+    }).join("");
+}
+
+function openNewsModal() {
+    if (!selectedNewsDate) {
+        const now = new Date();
+        const dow = now.getDay();
+        const weekdays = getCurrentWeekdaysTH();
+        if (dow === 0 || dow === 6) {
+            selectedNewsDate = weekdays[0].date;
+        } else {
+            selectedNewsDate = getLocalDateStr(now);
+        }
+    }
+    document.getElementById("newsModal").style.display = "flex";
+    renderNewsDayTabs();
+    fetchNewsAnalysis(selectedNewsDate, false);
+}
+
+function closeNewsModal() {
+    document.getElementById("newsModal").style.display = "none";
+}
+
+function selectNewsDay(dateStr) {
+    selectedNewsDate = dateStr;
+    renderNewsDayTabs();
+    fetchNewsAnalysis(dateStr, false);
+}
+
+function refreshNewsAnalysis() {
+    if (!selectedNewsDate) return;
+    fetchNewsAnalysis(selectedNewsDate, true);
+}
+
+async function fetchNewsAnalysis(dateStr, forceRefresh = false) {
+    const bodyEl = document.getElementById("newsModalBody");
+    if (!bodyEl) return;
+
+    bodyEl.innerHTML = `<div class="news-loading">⏳ กำลังดึงข่าวกล่องแดงวันที่ ${escapeHtml(dateStr)} และวิเคราะห์แนวโน้มด้วย AI...</div>`;
+
+    try {
+        const url = `/api/news-analysis?day=${encodeURIComponent(dateStr)}${forceRefresh ? "&refresh=1" : ""}`;
+        const res = await fetch(url);
+        const data = await res.json();
+
+        if (!res.ok || data.error) {
+            throw new Error(data.error || `HTTP ${res.status}`);
+        }
+
+        if (Array.isArray(data.availableDays)) {
+            renderNewsDayTabs(data.availableDays);
+        }
+
+        renderNewsModalContent(data);
+    } catch (err) {
+        bodyEl.innerHTML = `
+            <div class="news-error">
+                <strong>ไม่สามารถโหลดบทวิเคราะห์ข่าวได้</strong><br>
+                ${escapeHtml(err.message || "เกิดข้อผิดพลาดในการเชื่อมต่อ /api/news-analysis")}<br>
+                <small style="opacity:0.8;">ตรวจสอบว่าวางไฟล์ <code>api/news-analysis.js</code> บน Vercel และตั้งค่า <code>GEMINI_API_KEY</code> แล้ว</small>
+            </div>
+        `;
+    }
+}
+
+function renderNewsModalContent(data) {
+    const bodyEl = document.getElementById("newsModalBody");
+    if (!bodyEl) return;
+
+    const sentRaw = String(data.overallSentiment || "NEUTRAL").toUpperCase();
+    const sentCls = sentRaw === "BULLISH" ? "sent-bullish"
+        : sentRaw === "BEARISH" ? "sent-bearish"
+        : sentRaw === "VOLATILE" ? "sent-volatile"
+        : "sent-neutral";
+
+    const fallbackHtml = (!data.aiEnabled && data.fallbackReason)
+        ? `<div class="news-fallback-note">⚠️ โหมดแสดงข่าวอย่างเดียว: ${escapeHtml(data.fallbackReason)}</div>`
+        : "";
+
+    const bannerHtml = `
+        <div class="news-bias-banner ${sentCls}">
+            <div class="news-bias-top">
+                <span class="news-sent-pill ${sentCls}">${escapeHtml(sentRaw)}</span>
+                <span class="news-caution-pill">⏰ ช่วงผันผวน: ${escapeHtml(data.cautionWindow || "-")}</span>
+            </div>
+            <div class="news-daily-bias-title">${escapeHtml(data.dailyBias || "ไม่มีข้อมูลแนวโน้ม")}</div>
+            <p class="news-daily-summary">${escapeHtml(data.summary || "")}</p>
+            <div class="news-pair-grid">
+                <div class="news-pair-box">
+                    <span>XAUUSD</span>
+                    <strong>${escapeHtml(data.goldBias || "-")}</strong>
+                </div>
+                <div class="news-pair-box">
+                    <span>NQ1!</span>
+                    <strong>${escapeHtml(data.nasdaqBias || "-")}</strong>
+                </div>
+                <div class="news-pair-box">
+                    <span>BTCUSD</span>
+                    <strong>${escapeHtml(data.btcBias || "-")}</strong>
+                </div>
+            </div>
+        </div>
+    `;
+
+    const events = Array.isArray(data.events) ? data.events : [];
+    const eventsHtml = events.length === 0
+        ? `<div class="news-empty">ไม่มีข่าวกล่องแดง (High Impact) ในวันที่ ${escapeHtml(data.date)}</div>`
+        : `<div class="news-event-list">
+            ${events.map(ev => `
+                <div class="news-event-card">
+                    <div class="news-ev-top">
+                        <div class="news-ev-meta">
+                            <span class="ev-ccy">🔴 ${escapeHtml(ev.country)}</span>
+                            <span class="ev-time">${escapeHtml(ev.timeTH)}</span>
+                            <span style="color:#94a3b8;">${escapeHtml(ev.affectedPairs || "")}</span>
+                        </div>
+                        <span class="ev-bias-badge">${escapeHtml(ev.biasLabel || "HIGH IMPACT")}</span>
+                    </div>
+                    <div class="news-ev-title">${escapeHtml(ev.title)}</div>
+                    <div class="news-ev-nums">
+                        <span>Forecast: <b>${escapeHtml(ev.forecast || "-")}</b></span>
+                        <span>Previous: <b>${escapeHtml(ev.previous || "-")}</b></span>
+                        <span>Volatility: <b>${escapeHtml(ev.volatilityLevel || "HIGH")}</b></span>
+                    </div>
+                    <div class="news-ev-analysis">${escapeHtml(ev.likelyScenario || "")}</div>
+                </div>
+            `).join("")}
+        </div>`;
+
+    bodyEl.innerHTML = fallbackHtml + bannerHtml + eventsHtml;
 }
