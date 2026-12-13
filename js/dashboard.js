@@ -1417,6 +1417,40 @@ function renderNewsModalContent(data) {
         ? `<div class="news-fallback-note">⚠️ โหมดแสดงข่าวอย่างเดียว: ${escapeHtml(data.fallbackReason)}</div>`
         : "";
 
+    const probs = data.probabilities || { bearish: 0, bullish: 0, choppy: 0 };
+    const bearPct = Math.max(0, Math.round(Number(probs.bearish) || 0));
+    const bullPct = Math.max(0, Math.round(Number(probs.bullish) || 0));
+    const chopPct = Math.max(0, Math.round(Number(probs.choppy) || 0));
+
+    const probHtml = `
+        <div class="news-prob-box">
+            <div class="news-prob-header">
+                <span>น้ำหนักโอกาสจากข่าวใน + ข่าวนอก</span>
+                <span>XAUUSD / USD</span>
+            </div>
+            <div class="news-prob-bar">
+                <div class="prob-seg bear" style="width: ${bearPct}%;"></div>
+                <div class="prob-seg bull" style="width: ${bullPct}%;"></div>
+                <div class="prob-seg chop" style="width: ${chopPct}%;"></div>
+            </div>
+            <div class="news-prob-stats">
+                <div class="prob-stat-pill bear">
+                    <span>ลง (Bearish)</span>
+                    <strong>${bearPct}%</strong>
+                </div>
+                <div class="prob-stat-pill bull">
+                    <span>ขึ้น (Bullish)</span>
+                    <strong>${bullPct}%</strong>
+                </div>
+                <div class="prob-stat-pill chop">
+                    <span>ไม่มีอะไรเกิดขึ้น / Choppy</span>
+                    <strong>${chopPct}%</strong>
+                </div>
+            </div>
+            ${data.probabilityReason ? `<div class="news-prob-reason">${escapeHtml(data.probabilityReason)}</div>` : ""}
+        </div>
+    `;
+
     const bannerHtml = `
         <div class="news-bias-banner ${sentCls}">
             <div class="news-bias-top">
@@ -1425,6 +1459,7 @@ function renderNewsModalContent(data) {
             </div>
             <div class="news-daily-bias-title">${escapeHtml(data.dailyBias || "ไม่มีข้อมูลแนวโน้ม")}</div>
             <p class="news-daily-summary">${escapeHtml(data.summary || "")}</p>
+            ${probHtml}
             <div class="news-pair-grid">
                 <div class="news-pair-box">
                     <span>XAUUSD</span>
@@ -1467,5 +1502,15 @@ function renderNewsModalContent(data) {
             `).join("")}
         </div>`;
 
-    bodyEl.innerHTML = fallbackHtml + bannerHtml + eventsHtml;
+    const extItems = Array.isArray(data.externalHeadlines) ? data.externalHeadlines : [];
+    const extHtml = extItems.length > 0
+        ? `<div class="news-ext-box">
+            <div class="news-ext-title">🌐 ข่าวนอกที่นำมาร่วมประเมิน (${extItems.length})</div>
+            <ul class="news-ext-list">
+                ${extItems.map(h => `<li>${escapeHtml(h.title)}${h.source ? ` <span class="news-ext-src">(${escapeHtml(h.source)})</span>` : ""}</li>`).join("")}
+            </ul>
+        </div>`
+        : "";
+
+    bodyEl.innerHTML = fallbackHtml + bannerHtml + eventsHtml + extHtml;
 }

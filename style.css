@@ -1337,3 +1337,132 @@ button:hover {
     .news-modal-box { padding: 16px; }
     .news-pair-grid { grid-template-columns: 1fr; }
 }
+
+/* NEWS PROBABILITY BREAKDOWN BAR */
+.news-prob-box {
+    background: rgba(15, 23, 42, 0.85);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 10px;
+    padding: 10px 12px;
+    margin-bottom: 10px;
+}
+
+.news-prob-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 10px;
+    font-family: 'JetBrains Mono', monospace;
+    color: #94a3b8;
+    margin-bottom: 7px;
+}
+
+.news-prob-bar {
+    display: flex;
+    height: 10px;
+    width: 100%;
+    border-radius: 99px;
+    overflow: hidden;
+    background: rgba(2, 6, 23, 0.9);
+    margin-bottom: 9px;
+    gap: 2px;
+}
+
+.prob-seg {
+    height: 100%;
+    transition: width 0.35s ease;
+}
+.prob-seg.bear { background: linear-gradient(90deg, #dc2626, #ef4444); }
+.prob-seg.bull { background: linear-gradient(90deg, #16a34a, #22c55e); }
+.prob-seg.chop { background: linear-gradient(90deg, #475569, #64748b); }
+
+.news-prob-stats {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+}
+
+.prob-stat-pill {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 6px 6px;
+    border-radius: 8px;
+    background: rgba(2, 6, 23, 0.7);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    text-align: center;
+}
+
+.prob-stat-pill span {
+    font-size: 10px;
+    color: #94a3b8;
+    line-height: 1.2;
+}
+
+.prob-stat-pill strong {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 14px;
+    font-weight: 700;
+    margin-top: 2px;
+}
+
+.prob-stat-pill.bear { border-color: rgba(239, 68, 68, 0.35); }
+.prob-stat-pill.bear strong { color: #f87171; }
+.prob-stat-pill.bull { border-color: rgba(34, 197, 94, 0.35); }
+.prob-stat-pill.bull strong { color: #4ade80; }
+.prob-stat-pill.chop { border-color: rgba(148, 163, 184, 0.3); }
+.prob-stat-pill.chop strong { color: #cbd5e1; }
+
+.news-prob-reason {
+    font-size: 10.5px;
+    color: #94a3b8;
+    margin-top: 7px;
+    line-height: 1.4;
+}
+
+.news-ext-box {
+    background: rgba(2, 6, 23, 0.55);
+    border: 1px solid rgba(56, 189, 248, 0.2);
+    border-radius: 10px;
+    padding: 10px 12px;
+}
+
+.news-ext-title {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10px;
+    color: #38bdf8;
+    font-weight: 700;
+    margin-bottom: 6px;
+}
+
+.news-ext-list {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.news-ext-list li {
+    font-size: 11px;
+    color: #cbd5e1;
+    line-height: 1.35;
+    padding-left: 10px;
+    position: relative;
+}
+
+.news-ext-list li::before {
+    content: "•";
+    position: absolute;
+    left: 0;
+    color: #38bdf8;
+}
+
+.news-ext-src {
+    color: #64748b;
+    font-size: 10px;
+}
+
+@media (max-width: 600px) {
+    .news-prob-stats { grid-template-columns: 1fr; }
+}
