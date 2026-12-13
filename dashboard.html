@@ -40,6 +40,7 @@
                     <span class="status-dot"></span>
                     <span>LIVE</span>
                 </div>
+                <button class="news-ai-btn" onclick="openNewsModal()" title="วิเคราะห์ข่าวกล่องแดง Forex Factory ด้วย AI">🔴 AI ข่าว</button>
                 <button class="share-btn" onclick="openSummaryModal()">📸 Share</button>
                 <button class="reset-btn" onclick="resetTrades()">Reset</button>
                 <button class="logout-btn" onclick="logout()">Logout</button>
@@ -332,6 +333,32 @@
             <div class="modal-buttons">
                 <button class="delete" id="confirmResetBtn">Reset All</button>
                 <button class="cancel" id="cancelResetBtn">Cancel</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- AI RED FOLDER NEWS MODAL -->
+    <div class="modal" id="newsModal">
+        <div class="modal-content news-modal-box">
+            <div class="news-modal-head">
+                <div>
+                    <h2>🔴 AI วิเคราะห์ข่าวกล่องแดง</h2>
+                    <p class="news-modal-sub">Forex Factory • High Impact Only • เวลาประเทศไทย (UTC+7)</p>
+                </div>
+                <div class="news-head-actions">
+                    <button class="news-refresh-btn" onclick="refreshNewsAnalysis()" title="ดึงข้อมูลและวิเคราะห์ใหม่">↻ Refresh</button>
+                    <button class="cancel news-close-x" onclick="closeNewsModal()">✕</button>
+                </div>
+            </div>
+
+            <div class="news-day-tabs" id="newsDayTabs"></div>
+
+            <div id="newsModalBody" class="news-modal-body">
+                <div class="news-loading">กำลังดึงข่าวกล่องแดงและวิเคราะห์แนวโน้ม...</div>
+            </div>
+
+            <div class="news-disclaimer">
+                * บทวิเคราะห์โดย AI เป็นข้อมูลประกอบการประเมินความเสี่ยงตามความน่าจะเป็น ไม่ใช่คำแนะนำการลงทุน
             </div>
         </div>
     </div>
