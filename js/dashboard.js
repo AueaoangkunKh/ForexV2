@@ -1394,7 +1394,7 @@ async function preloadTodayNewsInBackground() {
         const res = await fetch(`/api/news-analysis?day=${encodeURIComponent(targetDate)}`);
         if (!res.ok) return;
         const data = await res.json();
-        if (data && !data.error) {
+        if (data && !data.error && data.aiEnabled !== false) {
             writeLocalNewsCache(targetDate, data);
             if (Array.isArray(data.availableDays)) {
                 data.availableDays.forEach(item => {
@@ -1433,7 +1433,7 @@ async function fetchNewsAnalysis(dateStr, forceRefresh = false) {
             renderNewsDayTabs(data.availableDays);
         }
 
-        writeLocalNewsCache(dateStr, data);
+        if (data.aiEnabled !== false) writeLocalNewsCache(dateStr, data);
         renderNewsModalContent(data);
     } catch (err) {
         bodyEl.innerHTML = `

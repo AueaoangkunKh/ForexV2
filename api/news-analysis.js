@@ -379,11 +379,10 @@ async function callGeminiAnalysis(selectedDate, dayEvents, externalHeadlines = [
         return { ok: false, reason: "ยังไม่ได้ตั้งค่า GEMINI_API_KEY ใน Vercel Environment Variables" };
     }
 
-    const modelsToTry = [
+    const modelsToTry = [...new Set([
         process.env.GEMINI_MODEL || "gemini-3.8-flash",
-        "gemini-3.8-flash",
         "gemini-3.6-flash"
-    ].filter(Boolean);
+    ].filter(Boolean))];
 
     const eventsPayload = dayEvents.map(e => ({
         title: e.title,
@@ -514,7 +513,14 @@ ${mktPayload}
         }
     }
 
-    return { ok: false, reason: errors.join(" | ") || "Gemini API error" };
+    const all429 = errors.length > 0 && errors.every(e => e.includes("429"));
+    return {
+        ok: false,
+        isRateLimit: all429,
+        reason: all429
+            ? "โควตาคำขอ Gemini API เต็มชั่วคราว (HTTP 429 — Free Tier) กรุณารอประมาณ 1 นาทีแล้วกด Refresh"
+            : (errors.join(" | ") || "Gemini API error")
+    };
 }
 
 export default async function handler(req, res) {
@@ -539,11 +545,15 @@ export default async function handler(req, res) {
         }
 
         // 2. Check Supabase persistent cache (survives Vercel cold starts)
-        if (!forceRefresh) {
-            const sbCached = await readSupabaseCache(cacheKey, CACHE_TTL_MS);
-            if (sbCached?.isFresh && sbCached.payload) {
+        let staleSbPayload = null;
+        const sbCached = await readSupabaseCache(cacheKey, CACHE_TTL_MS);
+        if (sbCached?.payload) {
+            if (!forceRefresh && sbCached.isFresh) {
                 memoryCache.set(cacheKey, { ts: Date.now(), payload: sbCached.payload });
                 return res.status(200).json({ ...sbCached.payload, cached: true, cacheSource: "supabase" });
+            }
+            if (sbCached.payload.aiEnabled) {
+                staleSbPayload = sbCached.payload;
             }
         }
 
@@ -572,6 +582,14 @@ export default async function handler(req, res) {
         let payload;
 
         if (!aiResult.ok) {
+            if (aiResult.isRateLimit && staleSbPayload) {
+                return res.status(200).json({
+                    ...staleSbPayload,
+                    marketSnapshot: marketSnapshot.length ? marketSnapshot : staleSbPayload.marketSnapshot,
+                    cached: true,
+                    cacheSource: "supabase-stale"
+                });
+            }
             payload = buildFallbackResponse(requestedDay, allRedEvents, availableDays, aiResult.reason, externalHeadlines, marketSnapshot);
             if (dayEvents.length === 0) {
                 payload.dailyBias = "ไม่มีข่าวกล่องแดง USD (High Impact) ในวันนี้";
@@ -622,9 +640,9 @@ export default async function handler(req, res) {
             };
         }
 
-        memoryCache.set(cacheKey, { ts: Date.now(), payload });
-        // Persist successful AI analysis in Supabase (only when AI succeeded so fallbacks don't stick)
+        // Only cache when AI succeeded so temporary 429 fallbacks don't stick
         if (payload.aiEnabled) {
+            memoryCache.set(cacheKey, { ts: Date.now(), payload });
             await writeSupabaseCache(cacheKey, payload);
         }
 
