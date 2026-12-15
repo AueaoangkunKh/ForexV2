@@ -10,7 +10,7 @@ const EXTERNAL_RSS_URLS = [
 ];
 const TH_TIMEZONE = "Asia/Bangkok";
 
-const CACHE_TTL_MS = 10 * 60 * 1000;      // 10 min for AI day analysis
+const CACHE_TTL_MS = 30 * 60 * 1000;      // 30 min for AI day analysis
 const FF_CACHE_TTL_MS = 15 * 60 * 1000;   // 15 min for Forex Factory raw feed
 const MKT_CACHE_TTL_MS = 5 * 60 * 1000;   // 5 min for live DXY / US10Y / Gold quotes
 
@@ -55,7 +55,7 @@ async function readSupabaseCache(cacheKey, maxAgeMs) {
 
     try {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 2500);
+        const timer = setTimeout(() => controller.abort(), 1800);
         const res = await fetch(
             `${sb.url}/rest/v1/news_cache?cache_key=eq.${encodeURIComponent(cacheKey)}&select=payload,updated_at&limit=1`,
             {
@@ -90,7 +90,7 @@ async function writeSupabaseCache(cacheKey, payload) {
 
     try {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 2500);
+        const timer = setTimeout(() => controller.abort(), 1800);
         const res = await fetch(`${sb.url}/rest/v1/news_cache?on_conflict=cache_key`, {
             method: "POST",
             signal: controller.signal,
@@ -119,7 +119,7 @@ async function writeSupabaseCache(cacheKey, payload) {
 async function fetchYahooQuote(symbol, label) {
     try {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 3000);
+        const timer = setTimeout(() => controller.abort(), 2000);
         const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1d&range=2d`;
         const res = await fetch(url, {
             signal: controller.signal,
@@ -252,7 +252,7 @@ async function getExternalMacroHeadlines(forceRefresh = false) {
     for (const rssUrl of EXTERNAL_RSS_URLS) {
         try {
             const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), 3500);
+            const timer = setTimeout(() => controller.abort(), 2200);
             const res = await fetch(rssUrl, {
                 signal: controller.signal,
                 headers: { "User-Agent": "Mozilla/5.0 (compatible; TradingTerminal/2.0)" }
@@ -463,16 +463,43 @@ ${mktPayload}
                 body: JSON.stringify({
                     contents: [{ role: "user", parts: [{ text: prompt }] }],
                     generationConfig: {
-                        temperature: 0.35,
-                        responseMimeType: "application/json"
+                        temperature: 0.3,
+                        maxOutputTokens: 1200,
+                        responseMimeType: "application/json",
+                        thinkingConfig: { thinkingLevel: "MINIMAL" }
                     }
                 })
             });
 
             if (!response.ok) {
+                // Retry once without thinkingConfig if model rejects it with 400
+                if (response.status === 400) {
+                    const retryRes = await fetch(url, {
+                        method: "POST",
+                        headers: {
+                            "Content-Type": "application/json",
+                            "x-goog-api-key": apiKey
+                        },
+                        body: JSON.stringify({
+                            contents: [{ role: "user", parts: [{ text: prompt }] }],
+                            generationConfig: {
+                                temperature: 0.3,
+                                maxOutputTokens: 1200,
+                                responseMimeType: "application/json"
+                            }
+                        })
+                    });
+                    if (retryRes.ok) {
+                        const retryData = await retryRes.json();
+                        const rawText = retryData?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+                        const cleaned = rawText.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
+                        const parsed = JSON.parse(cleaned);
+                        return { ok: true, model, data: parsed };
+                    }
+                }
                 errors.push(`${model}: HTTP ${response.status}`);
                 if (response.status === 503 && i < modelsToTry.length - 1) {
-                    await new Promise(r => setTimeout(r, 800));
+                    await new Promise(r => setTimeout(r, 600));
                 }
                 continue;
             }

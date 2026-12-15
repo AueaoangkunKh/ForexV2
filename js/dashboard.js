@@ -25,6 +25,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
 
     await refreshDashboard();
+    setTimeout(preloadTodayNewsInBackground, 1200);
 
     document.getElementById("saveTrade").onclick = saveTrade;
     document.getElementById("deleteTrade").onclick = () => document.getElementById("confirmModal").style.display = "flex";
@@ -1333,14 +1334,7 @@ function renderNewsDayTabs(availableDays = []) {
 
 function openNewsModal() {
     if (!selectedNewsDate) {
-        const now = new Date();
-        const dow = now.getDay();
-        const weekdays = getCurrentWeekdaysTH();
-        if (dow === 0 || dow === 6) {
-            selectedNewsDate = weekdays[0].date;
-        } else {
-            selectedNewsDate = getLocalDateStr(now);
-        }
+        selectedNewsDate = getDefaultNewsDate();
     }
     document.getElementById("newsModal").style.display = "flex";
     renderNewsDayTabs();
@@ -1363,16 +1357,65 @@ function refreshNewsAnalysis() {
 }
 
 const clientNewsCache = new Map();
+const NEWS_LOCAL_TTL_MS = 20 * 60 * 1000;
+
+function getDefaultNewsDate() {
+    const now = new Date();
+    const dow = now.getDay();
+    const weekdays = getCurrentWeekdaysTH();
+    return (dow === 0 || dow === 6) ? weekdays[0].date : getLocalDateStr(now);
+}
+
+function readLocalNewsCache(dateStr) {
+    if (clientNewsCache.has(dateStr)) return clientNewsCache.get(dateStr);
+    try {
+        const raw = localStorage.getItem(`ff_news_cache_${dateStr}`);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (parsed?.data && (Date.now() - parsed.ts) < NEWS_LOCAL_TTL_MS) {
+            clientNewsCache.set(dateStr, parsed.data);
+            return parsed.data;
+        }
+    } catch {}
+    return null;
+}
+
+function writeLocalNewsCache(dateStr, data) {
+    clientNewsCache.set(dateStr, data);
+    try {
+        localStorage.setItem(`ff_news_cache_${dateStr}`, JSON.stringify({ ts: Date.now(), data }));
+    } catch {}
+}
+
+async function preloadTodayNewsInBackground() {
+    const targetDate = getDefaultNewsDate();
+    if (readLocalNewsCache(targetDate)) return;
+    try {
+        const res = await fetch(`/api/news-analysis?day=${encodeURIComponent(targetDate)}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data && !data.error) {
+            writeLocalNewsCache(targetDate, data);
+            if (Array.isArray(data.availableDays)) {
+                data.availableDays.forEach(item => {
+                    if (item?.date) cachedNewsDayCounts[item.date] = item.count;
+                });
+            }
+        }
+    } catch {}
+}
 
 async function fetchNewsAnalysis(dateStr, forceRefresh = false) {
     const bodyEl = document.getElementById("newsModalBody");
     if (!bodyEl) return;
 
-    if (!forceRefresh && clientNewsCache.has(dateStr)) {
-        const cached = clientNewsCache.get(dateStr);
-        if (Array.isArray(cached.availableDays)) renderNewsDayTabs(cached.availableDays);
-        renderNewsModalContent(cached);
-        return;
+    if (!forceRefresh) {
+        const cached = readLocalNewsCache(dateStr);
+        if (cached) {
+            if (Array.isArray(cached.availableDays)) renderNewsDayTabs(cached.availableDays);
+            renderNewsModalContent(cached);
+            return;
+        }
     }
 
     bodyEl.innerHTML = `<div class="news-loading">⏳ กำลังดึงข่าวกล่องแดงวันที่ ${escapeHtml(dateStr)} และวิเคราะห์แนวโน้มด้วย AI...</div>`;
@@ -1390,7 +1433,7 @@ async function fetchNewsAnalysis(dateStr, forceRefresh = false) {
             renderNewsDayTabs(data.availableDays);
         }
 
-        clientNewsCache.set(dateStr, data);
+        writeLocalNewsCache(dateStr, data);
         renderNewsModalContent(data);
     } catch (err) {
         bodyEl.innerHTML = `
