@@ -1451,6 +1451,34 @@ function renderNewsModalContent(data) {
         </div>
     `;
 
+    const marketItems = Array.isArray(data.marketSnapshot) ? data.marketSnapshot : [];
+    const marketHtml = marketItems.length > 0
+        ? `<div class="news-market-strip">
+            ${marketItems.map(m => {
+                const isUp = Number(m.changePct) >= 0;
+                return `
+                    <div class="mkt-chip">
+                        <div class="mkt-chip-left">
+                            <span class="mkt-sym">${escapeHtml(m.symbol)}</span>
+                            <span class="mkt-val">${escapeHtml(m.price)}</span>
+                        </div>
+                        <span class="mkt-chg ${isUp ? "up" : "down"}">${isUp ? "+" : ""}${escapeHtml(m.changePct)}%</span>
+                    </div>
+                `;
+            }).join("")}
+        </div>`
+        : "";
+
+    const dayTrade = currentTradesData.find(t => t.date === data.date);
+    const myTradeHtml = dayTrade
+        ? `<div class="news-my-trade-bar">
+            <span>📒 บันทึกเทรดของคุณวันนี้ (${escapeHtml(data.date)})</span>
+            <strong style="color:${Number(dayTrade.pnl) >= 0 ? "#4ade80" : "#f87171"}">
+                ${Number(dayTrade.pnl) >= 0 ? "+" : "-"}$${Math.abs(Number(dayTrade.pnl)).toFixed(2)} (${dayTrade.trades_count || 1} trades)
+            </strong>
+        </div>`
+        : "";
+
     const bannerHtml = `
         <div class="news-bias-banner ${sentCls}">
             <div class="news-bias-top">
@@ -1474,6 +1502,8 @@ function renderNewsModalContent(data) {
                     <strong>${escapeHtml(data.btcBias || "-")}</strong>
                 </div>
             </div>
+            ${data.killzonePlan ? `<div class="news-killzone-box"><strong>⚡ KILLZONE PLAYBOOK:</strong> ${escapeHtml(data.killzonePlan)}</div>` : ""}
+            ${data.conflictWarning ? `<div class="news-conflict-warn">⚠️ ${escapeHtml(data.conflictWarning)}</div>` : ""}
         </div>
     `;
 
@@ -1493,6 +1523,7 @@ function renderNewsModalContent(data) {
                     </div>
                     <div class="news-ev-title">${escapeHtml(ev.title)}</div>
                     <div class="news-ev-nums">
+                        ${ev.actual ? `<span>Actual: <b class="ev-actual-val">${escapeHtml(ev.actual)}</b> <span class="ev-released-pill">ออกแล้ว</span></span>` : ""}
                         <span>Forecast: <b>${escapeHtml(ev.forecast || "-")}</b></span>
                         <span>Previous: <b>${escapeHtml(ev.previous || "-")}</b></span>
                         <span>Volatility: <b>${escapeHtml(ev.volatilityLevel || "HIGH")}</b></span>
@@ -1512,5 +1543,5 @@ function renderNewsModalContent(data) {
         </div>`
         : "";
 
-    bodyEl.innerHTML = fallbackHtml + bannerHtml + eventsHtml + extHtml;
+    bodyEl.innerHTML = fallbackHtml + marketHtml + myTradeHtml + bannerHtml + eventsHtml + extHtml;
 }

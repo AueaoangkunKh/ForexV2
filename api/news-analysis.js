@@ -1,63 +1,23 @@
-// Vercel Serverless Function: place this file at `api/news-analysis.js`
-// Required Env Var on Vercel: GEMINI_API_KEY
-// Optional Env Var on Vercel: GEMINI_MODEL (default: gemini-2.5-flash / fallback: gemini-3.8-flash)
+// Vercel Serverless Function: place at `api/news-analysis.js`
+// Env Vars on Vercel:
+// - GEMINI_API_KEY (required for AI)
+// - SUPABASE_URL & SUPABASE_KEY (optional, used for persistent cache across cold starts)
+// - GEMINI_MODEL (optional, default: gemini-3.8-flash)
 
 const FF_CALENDAR_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json";
+const EXTERNAL_RSS_URLS = [
+    "https://news.google.com/rss/search?q=(XAUUSD+OR+gold+price+OR+Federal+Reserve+OR+US+dollar+DXY)+when:2d&hl=en-US&gl=US&ceid=US:en"
+];
 const TH_TIMEZONE = "Asia/Bangkok";
-const CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes for AI analysis per day
-const FF_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes for Forex Factory raw feed (prevents HTTP 429)
+
+const CACHE_TTL_MS = 10 * 60 * 1000;      // 10 min for AI day analysis
+const FF_CACHE_TTL_MS = 15 * 60 * 1000;   // 15 min for Forex Factory raw feed
+const MKT_CACHE_TTL_MS = 5 * 60 * 1000;   // 5 min for live DXY / US10Y / Gold quotes
 
 const memoryCache = new Map();
 let ffFeedCache = { ts: 0, events: null };
-
-async function getForexFactoryRedEvents(forceRefresh = false) {
-    const isFresh = ffFeedCache.events && (Date.now() - ffFeedCache.ts) < FF_CACHE_TTL_MS;
-    if (!forceRefresh && isFresh) {
-        return { events: ffFeedCache.events, fromCache: true };
-    }
-
-    const ffRes = await fetch(FF_CALENDAR_URL, {
-        headers: {
-            "User-Agent": "Mozilla/5.0 (compatible; TradingTerminal/2.0)",
-            "Accept": "application/json"
-        }
-    });
-
-    if (!ffRes.ok) {
-        // If rate-limited (429) or temporarily unavailable, fall back to stale cache if we have one
-        if (ffFeedCache.events) {
-            return { events: ffFeedCache.events, fromCache: true, stale: true };
-        }
-        throw new Error(
-            ffRes.status === 429
-                ? "Forex Factory จำกัดจำนวนการดึงข้อมูลชั่วคราว (HTTP 429) กรุณารอ 2–5 นาทีแล้วกด Refresh อีกครั้ง"
-                : `ไม่สามารถดึงข้อมูล Forex Factory ได้ (HTTP ${ffRes.status})`
-        );
-    }
-
-    const rawEvents = await ffRes.json();
-    const allRedEvents = (Array.isArray(rawEvents) ? rawEvents : [])
-        .filter(e => String(e.impact || "").toLowerCase() === "high" && String(e.country || "").toUpperCase() === "USD")
-        .map(e => {
-            const dt = new Date(e.date);
-            return {
-                title: e.title || "Untitled Event",
-                country: String(e.country || "").toUpperCase(),
-                impact: "High",
-                forecast: e.forecast || "-",
-                previous: e.previous || "-",
-                rawDate: e.date,
-                timestamp: isNaN(dt) ? 0 : dt.getTime(),
-                dateTH: isNaN(dt) ? "" : formatDateKeyInTH(dt),
-                timeTH: isNaN(dt) ? "-" : formatTimeTH(dt)
-            };
-        })
-        .filter(e => e.dateTH)
-        .sort((a, b) => a.timestamp - b.timestamp);
-
-    ffFeedCache = { ts: Date.now(), events: allRedEvents };
-    return { events: allRedEvents, fromCache: false };
-}
+let extNewsCache = { ts: 0, items: [] };
+let marketCache = { ts: 0, data: null };
 
 function formatDateKeyInTH(dateObj) {
     const parts = new Intl.DateTimeFormat("en-CA", {
@@ -79,11 +39,199 @@ function formatTimeTH(dateObj) {
     }).format(dateObj) + " น.";
 }
 
+/* ======================
+   SUPABASE PERSISTENT CACHE (GRACEFUL FALLBACK)
+====================== */
+function getSupabaseConfig() {
+    const url = process.env.SUPABASE_URL;
+    const key = process.env.SUPABASE_KEY;
+    if (!url || !key) return null;
+    return { url: url.replace(/\/+$/, ""), key };
+}
 
-const EXTERNAL_RSS_URLS = [
-    "https://news.google.com/rss/search?q=(XAUUSD+OR+gold+price+OR+Federal+Reserve+OR+US+dollar+DXY)+when:2d&hl=en-US&gl=US&ceid=US:en"
-];
-let extNewsCache = { ts: 0, items: [] };
+async function readSupabaseCache(cacheKey, maxAgeMs) {
+    const sb = getSupabaseConfig();
+    if (!sb) return null;
+
+    try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 2500);
+        const res = await fetch(
+            `${sb.url}/rest/v1/news_cache?cache_key=eq.${encodeURIComponent(cacheKey)}&select=payload,updated_at&limit=1`,
+            {
+                signal: controller.signal,
+                headers: {
+                    apikey: sb.key,
+                    Authorization: `Bearer ${sb.key}`
+                }
+            }
+        );
+        clearTimeout(timer);
+        if (!res.ok) return null;
+        const rows = await res.json();
+        if (!Array.isArray(rows) || rows.length === 0) return null;
+
+        const row = rows[0];
+        const updatedMs = new Date(row.updated_at).getTime();
+        if (!row.payload || isNaN(updatedMs)) return null;
+
+        return {
+            payload: row.payload,
+            isFresh: (Date.now() - updatedMs) < maxAgeMs
+        };
+    } catch {
+        return null;
+    }
+}
+
+async function writeSupabaseCache(cacheKey, payload) {
+    const sb = getSupabaseConfig();
+    if (!sb) return false;
+
+    try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 2500);
+        const res = await fetch(`${sb.url}/rest/v1/news_cache?on_conflict=cache_key`, {
+            method: "POST",
+            signal: controller.signal,
+            headers: {
+                apikey: sb.key,
+                Authorization: `Bearer ${sb.key}`,
+                "Content-Type": "application/json",
+                Prefer: "resolution=merge-duplicates,return=minimal"
+            },
+            body: JSON.stringify({
+                cache_key: cacheKey,
+                payload,
+                updated_at: new Date().toISOString()
+            })
+        });
+        clearTimeout(timer);
+        return res.ok;
+    } catch {
+        return false;
+    }
+}
+
+/* ======================
+   LIVE MARKET SNAPSHOT (DXY, US10Y, GOLD, NQ)
+====================== */
+async function fetchYahooQuote(symbol, label) {
+    try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 3000);
+        const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1d&range=2d`;
+        const res = await fetch(url, {
+            signal: controller.signal,
+            headers: { "User-Agent": "Mozilla/5.0 (compatible; TradingTerminal/2.0)" }
+        });
+        clearTimeout(timer);
+        if (!res.ok) return null;
+
+        const json = await res.json();
+        const meta = json?.chart?.result?.[0]?.meta;
+        const price = Number(meta?.regularMarketPrice);
+        const prevClose = Number(meta?.chartPreviousClose || meta?.previousClose);
+        if (!Number.isFinite(price)) return null;
+
+        const changePct = Number.isFinite(prevClose) && prevClose !== 0
+            ? ((price - prevClose) / prevClose) * 100
+            : 0;
+
+        return {
+            symbol: label,
+            price: Number(price.toFixed(price > 100 ? 2 : 3)),
+            changePct: Number(changePct.toFixed(2))
+        };
+    } catch {
+        return null;
+    }
+}
+
+async function getLiveMarketSnapshot(forceRefresh = false) {
+    if (!forceRefresh && marketCache.data && (Date.now() - marketCache.ts) < MKT_CACHE_TTL_MS) {
+        return marketCache.data;
+    }
+
+    const results = await Promise.all([
+        fetchYahooQuote("DX-Y.NYB", "DXY"),
+        fetchYahooQuote("^TNX", "US10Y"),
+        fetchYahooQuote("GC=F", "GOLD"),
+        fetchYahooQuote("NQ=F", "NQ1!")
+    ]);
+
+    const clean = results.filter(Boolean);
+    if (clean.length > 0) {
+        marketCache = { ts: Date.now(), data: clean };
+    }
+    return marketCache.data || [];
+}
+
+/* ======================
+   FOREX FACTORY & EXTERNAL RSS
+====================== */
+async function getForexFactoryRedEvents(forceRefresh = false) {
+    const isMemFresh = ffFeedCache.events && (Date.now() - ffFeedCache.ts) < FF_CACHE_TTL_MS;
+    if (!forceRefresh && isMemFresh) {
+        return { events: ffFeedCache.events, fromCache: true };
+    }
+
+    // Check Supabase persistent feed cache before hitting Forex Factory
+    let staleFallback = ffFeedCache.events;
+    if (!forceRefresh) {
+        const sbFeed = await readSupabaseCache("ff_red_usd_feed", FF_CACHE_TTL_MS);
+        if (sbFeed?.payload && Array.isArray(sbFeed.payload)) {
+            if (sbFeed.isFresh) {
+                ffFeedCache = { ts: Date.now(), events: sbFeed.payload };
+                return { events: sbFeed.payload, fromCache: true };
+            }
+            staleFallback = sbFeed.payload;
+        }
+    }
+
+    const ffRes = await fetch(FF_CALENDAR_URL, {
+        headers: {
+            "User-Agent": "Mozilla/5.0 (compatible; TradingTerminal/2.0)",
+            "Accept": "application/json"
+        }
+    });
+
+    if (!ffRes.ok) {
+        if (staleFallback) {
+            return { events: staleFallback, fromCache: true, stale: true };
+        }
+        throw new Error(
+            ffRes.status === 429
+                ? "Forex Factory จำกัดจำนวนการดึงข้อมูลชั่วคราว (HTTP 429) กรุณารอ 2–5 นาทีแล้วกด Refresh อีกครั้ง"
+                : `ไม่สามารถดึงข้อมูล Forex Factory ได้ (HTTP ${ffRes.status})`
+        );
+    }
+
+    const rawEvents = await ffRes.json();
+    const allRedEvents = (Array.isArray(rawEvents) ? rawEvents : [])
+        .filter(e => String(e.impact || "").toLowerCase() === "high" && String(e.country || "").toUpperCase() === "USD")
+        .map(e => {
+            const dt = new Date(e.date);
+            return {
+                title: e.title || "Untitled Event",
+                country: String(e.country || "").toUpperCase(),
+                impact: "High",
+                actual: e.actual ? String(e.actual).trim() : "",
+                forecast: e.forecast ? String(e.forecast).trim() : "-",
+                previous: e.previous ? String(e.previous).trim() : "-",
+                rawDate: e.date,
+                timestamp: isNaN(dt) ? 0 : dt.getTime(),
+                dateTH: isNaN(dt) ? "" : formatDateKeyInTH(dt),
+                timeTH: isNaN(dt) ? "-" : formatTimeTH(dt)
+            };
+        })
+        .filter(e => e.dateTH)
+        .sort((a, b) => a.timestamp - b.timestamp);
+
+    ffFeedCache = { ts: Date.now(), events: allRedEvents };
+    await writeSupabaseCache("ff_red_usd_feed", allRedEvents);
+    return { events: allRedEvents, fromCache: false };
+}
 
 function decodeXmlEntities(str = "") {
     return str
@@ -166,8 +314,21 @@ function normalizeProbabilities(raw, hasRedNews) {
     return { bearish, bullish, choppy };
 }
 
-function buildFallbackResponse(selectedDate, allRedEvents, availableDays, reason, externalHeadlines = []) {
+function detectSimultaneousClusters(dayEvents) {
+    const byTime = {};
+    dayEvents.forEach(ev => {
+        if (!byTime[ev.timeTH]) byTime[ev.timeTH] = [];
+        byTime[ev.timeTH].push(ev.title);
+    });
+    return Object.entries(byTime)
+        .filter(([, titles]) => titles.length >= 2)
+        .map(([timeTH, titles]) => `${timeTH} (${titles.join(" + ")})`);
+}
+
+function buildFallbackResponse(selectedDate, allRedEvents, availableDays, reason, externalHeadlines = [], marketSnapshot = []) {
     const dayEvents = allRedEvents.filter(e => e.dateTH === selectedDate);
+    const clusters = detectSimultaneousClusters(dayEvents);
+
     return {
         date: selectedDate,
         timezone: TH_TIMEZONE,
@@ -176,35 +337,43 @@ function buildFallbackResponse(selectedDate, allRedEvents, availableDays, reason
         availableDays,
         dailyBias: dayEvents.length > 0
             ? `มีข่าวกล่องแดง ${dayEvents.length} รายการ (รอการวิเคราะห์จาก AI)`
-            : "ไม่มีข่าวกล่องแดงในวันนี้ — เน้นเทคนิคเป็นหลัก",
+            : "ไม่มีข่าวกล่องแดง USD ในวันนี้ — เน้นเทคนิคเป็นหลัก",
         overallSentiment: dayEvents.length > 0 ? "VOLATILE" : "NEUTRAL",
         summary: dayEvents.length > 0
             ? "ดึงข้อมูลข่าว High Impact จาก Forex Factory สำเร็จ แต่ยังไม่สามารถเรียกใช้ AI วิเคราะห์ได้ในขณะนี้"
-            : "ไม่พบข่าวกล่องแดง (High Impact) ในวันที่เลือก ตลาดมีแนวโน้มเคลื่อนไหวตามโครงสร้างเทคนิคและ Session ปกติ",
+            : "ไม่พบข่าวกล่องแดง USD (High Impact) ในวันที่เลือก ตลาดมีแนวโน้มเคลื่อนไหวตามโครงสร้างเทคนิคและ Session ปกติ",
         goldBias: dayEvents.length > 0 ? "ระวังความผันผวนช่วงข่าวออก" : "ตามโครงสร้างเทคนิค",
         nasdaqBias: dayEvents.length > 0 ? "ระวังความผันผวนช่วง NY" : "ตามโครงสร้างเทคนิค",
         btcBias: dayEvents.length > 0 ? "เฝ้าระวัง USD/Yield" : "ตามโครงสร้างเทคนิค",
         cautionWindow: dayEvents.length > 0 ? [...new Set(dayEvents.map(e => e.timeTH))].slice(0, 3).join(", ") : "-",
+        killzonePlan: dayEvents.length > 0
+            ? "ก่อนข่าวออกมักแกว่งสะสมสภาพคล่อง หลีกเลี่ยงการเปิดออร์เดอร์ค้างช่วงข่าวออก และรอแท่งเทียนเลือกทางชัดเจนใน NY Killzone"
+            : "เทรดตามโครงสร้าง Liquidity (BSL/SSL) และ Setup ใน London / NY Killzone ตามวินัยปกติ",
+        conflictWarning: clusters.length > 0
+            ? `พบข่าวกล่องแดงออกชนกันเวลาเดียว: ${clusters.join(", ")} — ระวังตัวเลขขัดแย้งกันทำให้เกิดไส้เทียนกวาดสองฝั่ง (Whipsaw)`
+            : "",
         probabilities: normalizeProbabilities(null, dayEvents.length > 0),
         probabilityReason: dayEvents.length > 0
             ? "ค่าประมาณเบื้องต้นระหว่างรอผลวิเคราะห์จาก AI"
             : "ไม่มีข่าวกล่องแดง USD — ประเมินโอกาสตลาดแกว่งตัวในกรอบ (Choppy) สูงกว่า",
+        marketSnapshot,
         externalHeadlines,
         events: dayEvents.map(e => ({
             title: e.title,
             country: e.country,
             timeTH: e.timeTH,
+            actual: e.actual || "",
             forecast: e.forecast || "-",
             previous: e.previous || "-",
-            biasLabel: "HIGH IMPACT",
+            biasLabel: e.actual ? "RELEASED" : "HIGH IMPACT",
             volatilityLevel: "HIGH",
-            affectedPairs: e.country === "USD" ? "XAUUSD, NQ1!, BTCUSD" : `${e.country} Pairs`,
+            affectedPairs: "XAUUSD, NQ1!, BTCUSD",
             likelyScenario: "ไม่สามารถเรียกใช้ AI วิเคราะห์ได้ชั่วคราว (เซิร์ฟเวอร์อาจหนาแน่น) กด Refresh ใหม่อีกครั้งได้เลยครับ"
         }))
     };
 }
 
-async function callGeminiAnalysis(selectedDate, dayEvents, externalHeadlines = []) {
+async function callGeminiAnalysis(selectedDate, dayEvents, externalHeadlines = [], marketSnapshot = []) {
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
         return { ok: false, reason: "ยังไม่ได้ตั้งค่า GEMINI_API_KEY ใน Vercel Environment Variables" };
@@ -220,47 +389,60 @@ async function callGeminiAnalysis(selectedDate, dayEvents, externalHeadlines = [
         title: e.title,
         country: e.country,
         timeTH: e.timeTH,
+        actual: e.actual || "(ยังไม่ออก)",
         forecast: e.forecast || "N/A",
         previous: e.previous || "N/A"
     }));
 
     const extPayload = externalHeadlines.map(h => `- ${h.title}${h.source ? ` (${h.source})` : ""}`).join("\n") || "(ไม่มีพาดหัวข่าวภายนอกเพิ่มเติม)";
+    const mktPayload = marketSnapshot.length > 0
+        ? marketSnapshot.map(m => `${m.symbol}: ${m.price} (${m.changePct >= 0 ? "+" : ""}${m.changePct}%)`).join(" | ")
+        : "(ไม่มีข้อมูลราคาตลาดสด)";
 
-    const prompt = `คุณคือนักวิเคราะห์ข่าวเศรษฐกิจมหภาคสำหรับเทรดเดอร์ Gold (XAUUSD) / USD / NASDAQ-100 (NQ1!) / BTCUSD
-ให้น้ำหนักกับ "ข่าว" เป็นหลัก โดยรวมทั้ง:
+    const clusters = detectSimultaneousClusters(dayEvents);
+
+    const prompt = `คุณคือนักวิเคราะห์ข่าวเศรษฐกิจมหภาคสำหรับเทรดเดอร์สาย ICT/SMC ที่เทรด Gold (XAUUSD) / NASDAQ-100 (NQ1!) / BTCUSD
+ให้น้ำหนักกับ "ข่าว" และ "ภาวะราคาตลาดจริง" เป็นหลัก โดยรวม 3 ส่วน:
 1) ข่าวใน (ตารางข่าวกล่องแดง USD High Impact จาก Forex Factory ประจำวันที่ ${selectedDate} เวลาไทย UTC+7):
 ${eventsPayload.length > 0 ? JSON.stringify(eventsPayload, null, 2) : "[] (ไม่มีข่าวกล่องแดง USD ในวันนี้)"}
+${clusters.length > 0 ? `หมายเหตุ: มีข่าวออกพร้อมกันเวลาเดียวคือ ${clusters.join(", ")}` : ""}
 
 2) ข่าวนอก (พาดหัวข่าวล่าสุดที่เกี่ยวกับ XAUUSD, Gold, Federal Reserve, DXY):
 ${extPayload}
 
-จงประเมินความน่าจะเป็นของทิศทางราคา XAUUSD / ตลาดอิงตามน้ำหนักข่าวทั้งหมด (รวมกันต้องเท่ากับ 100 พอดี) โดยคำนึงถึง:
-- เปรียบเทียบ Forecast vs Previous ของข่าวกล่องแดง USD (ถ้ามี)
-- โทนข่าวภายนอก (Fed hawkish/dovish, geopolitics, safe-haven, DXY, yields)
-- หากไม่มีข่าวกล่องแดงและข่าวนอกเงียบ ให้เพิ่มเปอร์เซ็นต์ choppy ให้เหมาะสม
+3) ราคาตลาดล่าสุด (เช็กว่าราคา Priced-in หรือกดดันทิศทางไหนอยู่):
+${mktPayload}
+
+กติกาการวิเคราะห์:
+- ถ้าข่าวไหนมีค่า "actual" ออกแล้ว ให้วิเคราะห์โดยเทียบ Actual vs Forecast (Beat/Miss/Inline) ว่าหนุนหรือกดดัน XAUUSD จริงอย่างไร
+- ถ้าข่าวยังไม่ออก ให้เทียบ Forecast vs Previous + โทนข่าวนอก + ทิศทาง DXY/US10Y เพื่อประเมินความน่าจะเป็น
+- ประเมินความน่าจะเป็นของ XAUUSD / ตลาด (bearish + bullish + choppy ต้องรวมกันเท่ากับ 100 พอดี)
+- ให้คำแนะนำเชิง Killzone (ก่อนข่าว vs หลังข่าว) และเตือนจุดเสี่ยงถ้าข่าวออกพร้อมกันหลายตัวแล้วข้อมูลขัดแย้งกัน
 
 ตอบเป็นภาษาไทย กระชับ ตรงประเด็น และส่งกลับเป็น JSON เท่านั้นตามโครงสร้างนี้:
 {
   "overallSentiment": "BULLISH" | "BEARISH" | "VOLATILE" | "NEUTRAL",
   "dailyBias": "สรุปแนวโน้มหลักของวันสั้นๆ 1 บรรทัด",
-  "summary": "สรุปภาพรวมความเสี่ยงและทิศทางตลาด 2-3 ประโยค",
+  "summary": "สรุปภาพรวมความเสี่ยง ทิศทาง DXY/Yield และทิศทางตลาด 2-3 ประโยค",
   "probabilities": {
     "bearish": 0,
     "bullish": 0,
     "choppy": 0
   },
-  "probabilityReason": "เหตุผลสั้นๆ 1 ประโยคว่าทำไมให้เปอร์เซ็นต์แบบนี้ โดยอิงทั้งข่าวในและข่าวนอก",
-  "goldBias": "แนวโน้ม XAUUSD แบบสั้น เช่น ย่อซื้อ / ระวังแรงเทขาย / สวิงสองทาง",
+  "probabilityReason": "เหตุผลสั้นๆ 1 ประโยคว่าทำไมให้เปอร์เซ็นต์แบบนี้ โดยอิงทั้งข่าวใน ข่าวนอก และราคา DXY/US10Y",
+  "killzonePlan": "แนวทางรับมือช่วงก่อนข่าว vs หลังข่าวใน London/NY Killzone 1-2 ประโยค (เช่น ระวัง Sweep High-Low ก่อนข่าว 20:30 น.)",
+  "conflictWarning": "คำเตือนกรณีมีข่าวแดงออกเวลาเดียวกัน (ถ้าไม่มีให้ใส่ค่าว่าง \"\")",
+  "goldBias": "แนวโน้ม XAUUSD แบบสั้น",
   "nasdaqBias": "แนวโน้ม NQ1! แบบสั้น",
   "btcBias": "แนวโน้ม BTCUSD แบบสั้น",
   "cautionWindow": "ช่วงเวลาที่ควรระวังความผันผวนเป็นพิเศษ (เวลาไทย)",
   "events": [
     {
       "title": "ชื่อข่าวตรงตามต้นฉบับ",
-      "biasLabel": "เช่น หนุน USD / กดดันทอง / ผันผวนสูง",
+      "biasLabel": "เช่น ดีกว่าคาด หนุนทอง / แย่กว่าคาด / ผันผวนสูง",
       "volatilityLevel": "EXTREME" | "HIGH" | "MEDIUM",
       "affectedPairs": "คู่หลักที่กระทบ",
-      "likelyScenario": "เทียบ Forecast กับ Previous และอธิบายสั้นๆ ว่าถ้าออกสูงกว่า/ต่ำกว่าคาดจะกดดันหรือหนุน XAUUSD และ USD อย่างไร"
+      "likelyScenario": "ถ้ามี Actual แล้วให้สรุปผลเทียบ Forecast ทันที; ถ้ายังไม่ออกให้เทียบ Forecast กับ Previous และอธิบายว่าสูงกว่า/ต่ำกว่าคาดจะกดดันหรือหนุน XAUUSD อย่างไร"
     }
   ]
 }
@@ -321,19 +503,30 @@ export default async function handler(req, res) {
             ? req.query.day
             : formatDateKeyInTH(new Date());
 
-        const cacheKey = requestedDay;
-        const cached = memoryCache.get(cacheKey);
-        if (!forceRefresh && cached && (Date.now() - cached.ts) < CACHE_TTL_MS) {
-            return res.status(200).json({ ...cached.payload, cached: true });
+        const cacheKey = `day_${requestedDay}`;
+
+        // 1. Check RAM cache
+        const memCached = memoryCache.get(cacheKey);
+        if (!forceRefresh && memCached && (Date.now() - memCached.ts) < CACHE_TTL_MS) {
+            return res.status(200).json({ ...memCached.payload, cached: true, cacheSource: "memory" });
         }
 
-        // Fetch Forex Factory weekly JSON & external macro headlines in parallel (both cached 15 min)
-        const [{ events: allRedEvents }, externalHeadlines] = await Promise.all([
+        // 2. Check Supabase persistent cache (survives Vercel cold starts)
+        if (!forceRefresh) {
+            const sbCached = await readSupabaseCache(cacheKey, CACHE_TTL_MS);
+            if (sbCached?.isFresh && sbCached.payload) {
+                memoryCache.set(cacheKey, { ts: Date.now(), payload: sbCached.payload });
+                return res.status(200).json({ ...sbCached.payload, cached: true, cacheSource: "supabase" });
+            }
+        }
+
+        // 3. Fetch Forex Factory, external news, and live market snapshot in parallel
+        const [{ events: allRedEvents }, externalHeadlines, marketSnapshot] = await Promise.all([
             getForexFactoryRedEvents(false),
-            getExternalMacroHeadlines(forceRefresh)
+            getExternalMacroHeadlines(forceRefresh),
+            getLiveMarketSnapshot(forceRefresh)
         ]);
 
-        // Count red-folder events per day for dot indicators in UI
         const dayCounts = {};
         allRedEvents.forEach(e => {
             dayCounts[e.dateTH] = (dayCounts[e.dateTH] || 0) + 1;
@@ -344,20 +537,15 @@ export default async function handler(req, res) {
             count: dayCounts[d]
         }));
 
-        const dayEvents = allRedEvents.filter(e => e.dateTH === requestedDay);
-        // Sort USD events to the top within the same time window feel
-        dayEvents.sort((a, b) => {
-            if (a.country === "USD" && b.country !== "USD") return -1;
-            if (a.country !== "USD" && b.country === "USD") return 1;
-            return a.timestamp - b.timestamp;
-        });
+        const dayEvents = allRedEvents
+            .filter(e => e.dateTH === requestedDay)
+            .sort((a, b) => a.timestamp - b.timestamp);
 
-        // Call Gemini even if there are no USD red-folder events, so external macro headlines still drive probabilities
-        const aiResult = await callGeminiAnalysis(requestedDay, dayEvents, externalHeadlines);
+        const aiResult = await callGeminiAnalysis(requestedDay, dayEvents, externalHeadlines, marketSnapshot);
         let payload;
 
         if (!aiResult.ok) {
-            payload = buildFallbackResponse(requestedDay, allRedEvents, availableDays, aiResult.reason, externalHeadlines);
+            payload = buildFallbackResponse(requestedDay, allRedEvents, availableDays, aiResult.reason, externalHeadlines, marketSnapshot);
             if (dayEvents.length === 0) {
                 payload.dailyBias = "ไม่มีข่าวกล่องแดง USD (High Impact) ในวันนี้";
                 payload.summary = "ตาราง Forex Factory ไม่พบข่าวกล่องแดง USD ในวันที่เลือก แนวโน้มราคามักวิ่งตามโครงสร้างเทคนิคและข่าวนอก";
@@ -374,11 +562,12 @@ export default async function handler(req, res) {
                     title: ev.title,
                     country: ev.country,
                     timeTH: ev.timeTH,
+                    actual: ev.actual || "",
                     forecast: ev.forecast,
                     previous: ev.previous,
-                    biasLabel: match.biasLabel || "HIGH IMPACT",
+                    biasLabel: match.biasLabel || (ev.actual ? "RELEASED" : "HIGH IMPACT"),
                     volatilityLevel: match.volatilityLevel || "HIGH",
-                    affectedPairs: match.affectedPairs || (ev.country === "USD" ? "XAUUSD, NQ1!, BTCUSD" : `${ev.country} Pairs`),
+                    affectedPairs: match.affectedPairs || "XAUUSD, NQ1!, BTCUSD",
                     likelyScenario: match.likelyScenario || "จับตาตัวเลขจริงเทียบกับค่า Forecast ในช่วงข่าวออก"
                 };
             });
@@ -396,15 +585,23 @@ export default async function handler(req, res) {
                 nasdaqBias: ai.nasdaqBias || "-",
                 btcBias: ai.btcBias || "-",
                 cautionWindow: ai.cautionWindow || "-",
+                killzonePlan: ai.killzonePlan || "",
+                conflictWarning: ai.conflictWarning || "",
                 probabilities: normalizeProbabilities(ai.probabilities, dayEvents.length > 0),
-                probabilityReason: ai.probabilityReason || "ประเมินจากข่าวกล่องแดง USD และกระแสข่าวเศรษฐกิจภายนอก",
+                probabilityReason: ai.probabilityReason || "ประเมินจากข่าวกล่องแดง USD, ข่าวนอก และราคาตลาดสด",
+                marketSnapshot,
                 externalHeadlines,
                 events: mergedEvents
             };
         }
 
         memoryCache.set(cacheKey, { ts: Date.now(), payload });
-        return res.status(200).json(payload);
+        // Persist successful AI analysis in Supabase (only when AI succeeded so fallbacks don't stick)
+        if (payload.aiEnabled) {
+            await writeSupabaseCache(cacheKey, payload);
+        }
+
+        return res.status(200).json({ ...payload, cacheSource: "live" });
     } catch (err) {
         return res.status(500).json({ error: err?.message || "Internal server error" });
     }
