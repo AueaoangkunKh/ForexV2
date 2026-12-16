@@ -381,6 +381,8 @@ async function callGeminiAnalysis(selectedDate, dayEvents, externalHeadlines = [
 
     const modelsToTry = [...new Set([
         process.env.GEMINI_MODEL || "gemini-3.8-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
         "gemini-3.6-flash"
     ].filter(Boolean))];
 
@@ -496,7 +498,12 @@ ${mktPayload}
                         return { ok: true, model, data: parsed };
                     }
                 }
-                errors.push(`${model}: HTTP ${response.status}`);
+                let detail = "";
+                try {
+                    const errJson = await response.json();
+                    detail = errJson?.error?.message ? ` (${errJson.error.message.slice(0, 90)})` : "";
+                } catch {}
+                errors.push(`${model}: HTTP ${response.status}${detail}`);
                 if (response.status === 503 && i < modelsToTry.length - 1) {
                     await new Promise(r => setTimeout(r, 600));
                 }
@@ -518,7 +525,7 @@ ${mktPayload}
         ok: false,
         isRateLimit: all429,
         reason: all429
-            ? "โควตาคำขอ Gemini API เต็มชั่วคราว (HTTP 429 — Free Tier) กรุณารอประมาณ 1 นาทีแล้วกด Refresh"
+            ? `โควตาคำขอ Gemini API เต็มชั่วคราว (HTTP 429) — ${errors[0]}`
             : (errors.join(" | ") || "Gemini API error")
     };
 }

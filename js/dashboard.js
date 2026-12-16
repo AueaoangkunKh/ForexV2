@@ -25,7 +25,6 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
 
     await refreshDashboard();
-    setTimeout(preloadTodayNewsInBackground, 1200);
 
     document.getElementById("saveTrade").onclick = saveTrade;
     document.getElementById("deleteTrade").onclick = () => document.getElementById("confirmModal").style.display = "flex";
