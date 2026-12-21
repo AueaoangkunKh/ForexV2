@@ -1541,14 +1541,23 @@ function renderNewsModalContent(data) {
                                 <span class="focus-action-pill ${actCls(bestAct)}">${escapeHtml(bestAct)}</span>
                             </div>
                         </div>
-                        <div class="news-focus-conf">Confluence <strong>${escapeHtml(focus.bestConfidence ?? 0)}%</strong></div>
+                        <div class="news-focus-conf">
+                            ${data.cacheSource ? `<span style="color:#4ade80; margin-right:6px;">${data.cacheSource === "live" ? "⚡LIVE" : "📦CACHE"}${data.latencyMs ? ` ${(data.latencyMs / 1000).toFixed(1)}s` : ""}</span>` : ""}
+                            Confluence <strong>${escapeHtml(focus.bestConfidence ?? 0)}%</strong>
+                        </div>
                     </div>
                     <div class="news-focus-reason">${escapeHtml(focus.bestReason || "")}</div>
                     <div class="news-rank-grid">
                         ${focus.ranking.map((r, idx) => {
                             const rAct = String(r.action || "WAIT").toUpperCase();
+                            const sweepLabel = r.sweepStatus && r.sweepStatus !== "INSIDE"
+                                ? ` <span class="zone-tag z-eq">${escapeHtml(r.sweepStatus.replace(/_/g, " "))}</span>`
+                                : "";
+                            const posLabel = (r.positionPct !== null && r.positionPct !== undefined)
+                                ? ` (${escapeHtml(r.positionPct)}%)`
+                                : "";
                             const lvlText = (r.pdh !== null && r.pdl !== null)
-                                ? `PDH ${escapeHtml(r.pdh)} / PDL ${escapeHtml(r.pdl)}${zoneBadge(r.zone)}`
+                                ? `PDH ${escapeHtml(r.pdh)} / PDL ${escapeHtml(r.pdl)}${zoneBadge(r.zone)}${posLabel}${sweepLabel}`
                                 : `โซน: ${escapeHtml(r.zone || "-")}`;
                             return `
                                 <div class="rank-card ${idx === 0 ? "rank-top" : ""}">

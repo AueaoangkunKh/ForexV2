@@ -119,7 +119,7 @@ async function writeSupabaseCache(cacheKey, payload) {
 async function fetchYahooQuote(symbol, label) {
     try {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 2200);
+        const timer = setTimeout(() => controller.abort(), 1800);
         const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1d&range=5d`;
         const res = await fetch(url, {
             signal: controller.signal,
@@ -140,8 +140,9 @@ async function fetchYahooQuote(symbol, label) {
             ? ((price - prevClose) / prevClose) * 100
             : 0;
 
-        // Extract previous completed daily candle for ICT PDH / PDL / Premium-Discount zone
+        // Extract previous completed daily candle for deterministic ICT metrics
         let pdh = null, pdl = null, eq = null, zone = null, prevDir = null;
+        let positionPct = null, sweepStatus = "INSIDE";
         const quote = result?.indicators?.quote?.[0];
         if (quote && Array.isArray(quote.high) && Array.isArray(quote.low) && Array.isArray(quote.open) && Array.isArray(quote.close)) {
             const validIdx = [];
@@ -152,13 +153,25 @@ async function fetchYahooQuote(symbol, label) {
             }
             if (validIdx.length >= 2) {
                 const prevIdx = validIdx[validIdx.length - 2];
+                const curIdx = validIdx[validIdx.length - 1];
                 pdh = Number(quote.high[prevIdx].toFixed(decimals));
                 pdl = Number(quote.low[prevIdx].toFixed(decimals));
                 eq = Number(((pdh + pdl) / 2).toFixed(decimals));
                 prevDir = quote.close[prevIdx] >= quote.open[prevIdx] ? "BULL" : "BEAR";
+
+                const range = pdh - pdl;
+                if (range > 0) {
+                    positionPct = Math.round(((price - pdl) / range) * 100);
+                }
                 if (price > eq) zone = "PREMIUM";
                 else if (price < eq) zone = "DISCOUNT";
                 else zone = "EQ";
+
+                const todayHigh = quote.high[curIdx];
+                const todayLow = quote.low[curIdx];
+                if (todayHigh > pdh && todayLow < pdl) sweepStatus = "OUTSIDE_BOTH";
+                else if (todayHigh > pdh) sweepStatus = price < pdh ? "SWEPT_PDH_REJECT" : "ABOVE_PDH";
+                else if (todayLow < pdl) sweepStatus = price > pdl ? "SWEPT_PDL_REJECT" : "BELOW_PDL";
             }
         }
 
@@ -170,7 +183,9 @@ async function fetchYahooQuote(symbol, label) {
             pdl,
             eq,
             zone,
-            prevDir
+            prevDir,
+            positionPct,
+            sweepStatus
         };
     } catch {
         return null;
@@ -282,7 +297,7 @@ async function getExternalMacroHeadlines(forceRefresh = false) {
     for (const rssUrl of EXTERNAL_RSS_URLS) {
         try {
             const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), 2200);
+            const timer = setTimeout(() => controller.abort(), 1800);
             const res = await fetch(rssUrl, {
                 signal: controller.signal,
                 headers: { "User-Agent": "Mozilla/5.0 (compatible; TradingTerminal/2.0)" }
@@ -384,6 +399,8 @@ function buildDefaultPairRanking(marketSnapshot = [], hasRedNews = false) {
             pdh: m?.pdh ?? null,
             pdl: m?.pdl ?? null,
             zone: m?.zone ?? null,
+            positionPct: m?.positionPct ?? null,
+            sweepStatus: m?.sweepStatus ?? null,
             note
         };
     }).sort((a, b) => b.score - a.score);
@@ -463,6 +480,17 @@ function buildFallbackResponse(selectedDate, allRedEvents, availableDays, reason
     };
 }
 
+
+function computeUsdPressure(marketSnapshot = []) {
+    const map = Object.fromEntries(marketSnapshot.map(m => [m.symbol, m]));
+    const dxy = Number(map["DXY"]?.changePct || 0);
+    const us10y = Number(map["US10Y"]?.changePct || 0);
+    const combined = dxy * 0.65 + us10y * 0.35;
+    if (combined >= 0.15) return { label: "BULLISH_USD", note: `DXY ${dxy >= 0 ? "+" : ""}${dxy}% / US10Y ${us10y >= 0 ? "+" : ""}${us10y}% (กดดันทอง/Risk)` };
+    if (combined <= -0.15) return { label: "BEARISH_USD", note: `DXY ${dxy >= 0 ? "+" : ""}${dxy}% / US10Y ${us10y >= 0 ? "+" : ""}${us10y}% (หนุนทอง/Risk)` };
+    return { label: "MIXED_USD", note: `DXY ${dxy >= 0 ? "+" : ""}${dxy}% / US10Y ${us10y >= 0 ? "+" : ""}${us10y}% (ยังไม่มีแรงชัด)` };
+}
+
 async function callGeminiAnalysis(selectedDate, dayEvents, externalHeadlines = [], marketSnapshot = []) {
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
@@ -476,38 +504,34 @@ async function callGeminiAnalysis(selectedDate, dayEvents, externalHeadlines = [
         "gemini-3.6-flash"
     ].filter(Boolean))];
 
-    const eventsPayload = dayEvents.map(e => ({
-        title: e.title,
-        country: e.country,
-        timeTH: e.timeTH,
-        actual: e.actual || "(ยังไม่ออก)",
-        forecast: e.forecast || "N/A",
-        previous: e.previous || "N/A"
-    }));
+    const eventsCompact = dayEvents.length > 0
+        ? dayEvents.map(e => `- ${e.timeTH} | ${e.title} | Act:${e.actual || "PENDING"} Fcst:${e.forecast || "N/A"} Prev:${e.previous || "N/A"}`).join("\n")
+        : "ไม่มีข่าวกล่องแดง USD วันนี้";
 
-    const extPayload = externalHeadlines.map(h => `- ${h.title}${h.source ? ` (${h.source})` : ""}`).join("\n") || "(ไม่มีพาดหัวข่าวภายนอกเพิ่มเติม)";
+    const extPayload = externalHeadlines.slice(0, 5).map(h => `- ${h.title}`).join("\n") || "ไม่มีข่าวนอกเพิ่มเติม";
+    const usdPressure = computeUsdPressure(marketSnapshot);
     const mktPayload = marketSnapshot.length > 0
         ? marketSnapshot.map(m => {
-            const extras = [];
-            if (m.pdh !== null && m.pdl !== null) extras.push(`PDH=${m.pdh} PDL=${m.pdl}`);
-            if (m.zone) extras.push(`Zone=${m.zone}`);
-            if (m.prevDir) extras.push(`Prev=${m.prevDir}`);
-            return `${m.symbol}: ${m.price} (${m.changePct >= 0 ? "+" : ""}${m.changePct}%${extras.length ? ", " + extras.join(", ") : ""})`;
-        }).join(" | ")
-        : "(ไม่มีข้อมูลราคาตลาดสด)";
+            const parts = [`${m.symbol} ${m.price} (${m.changePct >= 0 ? "+" : ""}${m.changePct}%)`];
+            if (m.pdh !== null && m.pdl !== null) parts.push(`PDH=${m.pdh} PDL=${m.pdl}`);
+            if (m.zone) parts.push(`${m.zone}${m.positionPct !== null ? "(" + m.positionPct + "%)" : ""}`);
+            if (m.sweepStatus && m.sweepStatus !== "INSIDE") parts.push(m.sweepStatus);
+            if (m.prevDir) parts.push(`Prev:${m.prevDir}`);
+            return parts.join(" ");
+        }).join("\n")
+        : "ไม่มีข้อมูลราคาตลาดสด";
 
     const clusters = detectSimultaneousClusters(dayEvents);
 
-    const prompt = `คุณคือนักวิเคราะห์ข่าวเศรษฐกิจมหภาคสำหรับเทรดเดอร์สาย ICT/SMC ที่เทรด Gold (XAUUSD) / NASDAQ-100 (NQ1!) / BTCUSD
-ให้น้ำหนักกับ "ข่าว" และ "ภาวะราคาตลาดจริง" เป็นหลัก โดยรวม 3 ส่วน:
-1) ข่าวใน (ตารางข่าวกล่องแดง USD High Impact จาก Forex Factory ประจำวันที่ ${selectedDate} เวลาไทย UTC+7):
-${eventsPayload.length > 0 ? JSON.stringify(eventsPayload, null, 2) : "[] (ไม่มีข่าวกล่องแดง USD ในวันนี้)"}
-${clusters.length > 0 ? `หมายเหตุ: มีข่าวออกพร้อมกันเวลาเดียวคือ ${clusters.join(", ")}` : ""}
-
-2) ข่าวนอก (พาดหัวข่าวล่าสุดที่เกี่ยวกับ XAUUSD, Gold, Federal Reserve, DXY):
+    const prompt = `คุณคือนักวิเคราะห์มหภาค+ICT/SMC (XAUUSD, NQ1!, BTCUSD) วิเคราะห์จากข้อมูลจริงด้านล่างเท่านั้น ห้ามแต่งตัวเลขเพิ่ม
+วันที่: ${selectedDate} (เวลาไทย)
+[1. ข่าวกล่องแดง USD]
+${eventsCompact}
+${clusters.length > 0 ? `ข่าวชนเวลา: ${clusters.join(", ")}` : ""}
+[2. ข่าวนอกล่าสุด]
 ${extPayload}
-
-3) ราคาตลาดล่าสุด (เช็กว่าราคา Priced-in หรือกดดันทิศทางไหนอยู่):
+[3. โครงสร้างราคา & สัญญาณคำนวณจริง]
+แรงกดดัน USD: ${usdPressure.label} (${usdPressure.note})
 ${mktPayload}
 
 กติกาการวิเคราะห์:
@@ -571,8 +595,8 @@ ${mktPayload}
                 body: JSON.stringify({
                     contents: [{ role: "user", parts: [{ text: prompt }] }],
                     generationConfig: {
-                        temperature: 0.3,
-                        maxOutputTokens: 1200,
+                        temperature: 0.15,
+                        maxOutputTokens: 950,
                         responseMimeType: "application/json",
                         thinkingConfig: { thinkingLevel: "MINIMAL" }
                     }
@@ -591,8 +615,8 @@ ${mktPayload}
                         body: JSON.stringify({
                             contents: [{ role: "user", parts: [{ text: prompt }] }],
                             generationConfig: {
-                                temperature: 0.3,
-                                maxOutputTokens: 1200,
+                                temperature: 0.15,
+                                maxOutputTokens: 950,
                                 responseMimeType: "application/json"
                             }
                         })
@@ -612,7 +636,7 @@ ${mktPayload}
                 } catch {}
                 errors.push(`${model}: HTTP ${response.status}${detail}`);
                 if (response.status === 503 && i < modelsToTry.length - 1) {
-                    await new Promise(r => setTimeout(r, 600));
+                    await new Promise(r => setTimeout(r, 350));
                 }
                 continue;
             }
@@ -644,6 +668,7 @@ export default async function handler(req, res) {
 
     if (req.method === "OPTIONS") return res.status(200).end();
 
+    const reqStartMs = Date.now();
     try {
         const forceRefresh = req.query.refresh === "1";
         const requestedDay = typeof req.query.day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(req.query.day)
@@ -655,7 +680,7 @@ export default async function handler(req, res) {
         // 1. Check RAM cache
         const memCached = memoryCache.get(cacheKey);
         if (!forceRefresh && memCached && (Date.now() - memCached.ts) < CACHE_TTL_MS) {
-            return res.status(200).json({ ...memCached.payload, cached: true, cacheSource: "memory" });
+            return res.status(200).json({ ...memCached.payload, cached: true, cacheSource: "memory", latencyMs: Date.now() - reqStartMs });
         }
 
         // 2. Check Supabase persistent cache (survives Vercel cold starts)
@@ -664,7 +689,7 @@ export default async function handler(req, res) {
         if (sbCached?.payload) {
             if (!forceRefresh && sbCached.isFresh) {
                 memoryCache.set(cacheKey, { ts: Date.now(), payload: sbCached.payload });
-                return res.status(200).json({ ...sbCached.payload, cached: true, cacheSource: "supabase" });
+                return res.status(200).json({ ...sbCached.payload, cached: true, cacheSource: "supabase", latencyMs: Date.now() - reqStartMs });
             }
             if (sbCached.payload.aiEnabled) {
                 staleSbPayload = sbCached.payload;
@@ -766,6 +791,8 @@ export default async function handler(req, res) {
                             pdh: lvl.pdh ?? null,
                             pdl: lvl.pdl ?? null,
                             zone: lvl.zone ?? null,
+                            positionPct: lvl.positionPct ?? null,
+                            sweepStatus: lvl.sweepStatus ?? null,
                             note: r.note || lvl.note || "-"
                         };
                     }).sort((a, b) => b.score - a.score);
@@ -776,11 +803,17 @@ export default async function handler(req, res) {
                         bestAction: ["BUY", "SELL", "WAIT"].includes(String(ai.dailyFocus?.bestAction || "").toUpperCase())
                             ? String(ai.dailyFocus.bestAction).toUpperCase()
                             : (top?.action || "WAIT"),
-                        bestConfidence: Math.min(100, Math.max(0, Math.round(Number(ai.dailyFocus?.bestConfidence) || top?.score || 50))),
+                        bestConfidence: (() => {
+                            const raw = Number(ai.dailyFocus?.bestConfidence);
+                            const topScore = top?.score || 50;
+                            const chosen = Number.isFinite(raw) && raw > 0 ? Math.round((raw * 0.6) + (topScore * 0.4)) : topScore;
+                            return Math.min(95, Math.max(15, chosen));
+                        })(),
                         bestReason: ai.dailyFocus?.bestReason || "ประเมินรวมจากข่าวกล่องแดง USD, ข่าวนอก, DXY/US10Y และโซน PDH/PDL",
                         ranking: mergedRank
                     };
                 })(),
+                usdPressure: computeUsdPressure(marketSnapshot),
                 marketSnapshot,
                 externalHeadlines,
                 events: mergedEvents
@@ -793,7 +826,7 @@ export default async function handler(req, res) {
             await writeSupabaseCache(cacheKey, payload);
         }
 
-        return res.status(200).json({ ...payload, cacheSource: "live" });
+        return res.status(200).json({ ...payload, cacheSource: "live", latencyMs: Date.now() - reqStartMs });
     } catch (err) {
         return res.status(500).json({ error: err?.message || "Internal server error" });
     }
