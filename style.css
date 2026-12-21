@@ -1608,3 +1608,156 @@ button:hover {
 @media (max-width: 600px) {
     .news-market-strip { grid-template-columns: repeat(2, 1fr); }
 }
+
+/* AI DAILY FOCUS / WHAT TO PLAY TODAY CARD */
+.news-focus-card {
+    background: linear-gradient(135deg, rgba(15, 23, 42, 0.92), rgba(2, 6, 23, 0.92));
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    border-radius: 13px;
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.news-focus-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.news-focus-kicker {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 9.5px;
+    color: #38bdf8;
+    letter-spacing: 0.4px;
+    font-weight: 700;
+}
+
+.news-focus-pick-wrap {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 3px;
+    flex-wrap: wrap;
+}
+
+.news-focus-pair {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 16px;
+    font-weight: 700;
+    color: #f8fafc;
+}
+
+.focus-action-pill {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 3px 9px;
+    border-radius: 6px;
+    letter-spacing: 0.3px;
+}
+.focus-action-pill.act-buy {
+    background: rgba(34, 197, 94, 0.18);
+    color: #4ade80;
+    border: 1px solid rgba(34, 197, 94, 0.45);
+}
+.focus-action-pill.act-sell {
+    background: rgba(239, 68, 68, 0.18);
+    color: #f87171;
+    border: 1px solid rgba(239, 68, 68, 0.45);
+}
+.focus-action-pill.act-wait {
+    background: rgba(245, 158, 11, 0.16);
+    color: #fbbf24;
+    border: 1px solid rgba(245, 158, 11, 0.4);
+}
+
+.news-focus-conf {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 11px;
+    color: #94a3b8;
+    background: rgba(2, 6, 23, 0.75);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    padding: 4px 10px;
+    border-radius: 99px;
+}
+.news-focus-conf strong { color: #38bdf8; }
+
+.news-focus-reason {
+    font-size: 11.5px;
+    color: #cbd5e1;
+    line-height: 1.45;
+}
+
+.news-rank-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 7px;
+}
+
+.rank-card {
+    background: rgba(2, 6, 23, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 9px;
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+.rank-card.rank-top {
+    border-color: rgba(56, 189, 248, 0.45);
+    box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.12);
+}
+
+.rank-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 4px;
+}
+
+.rank-sym {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 11px;
+    font-weight: 700;
+    color: #f8fafc;
+}
+
+.rank-score {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 9.5px;
+    color: #94a3b8;
+}
+
+.rank-lvls {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 9.5px;
+    color: #94a3b8;
+    line-height: 1.3;
+}
+
+.zone-tag {
+    display: inline-block;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 8.5px;
+    font-weight: 700;
+    padding: 1px 5px;
+    border-radius: 4px;
+    margin-left: 3px;
+}
+.zone-tag.z-prem { background: rgba(239, 68, 68, 0.16); color: #fca5a5; }
+.zone-tag.z-disc { background: rgba(34, 197, 94, 0.16); color: #86efac; }
+.zone-tag.z-eq { background: rgba(148, 163, 184, 0.16); color: #cbd5e1; }
+
+.rank-note {
+    font-size: 10.5px;
+    color: #cbd5e1;
+    line-height: 1.35;
+}
+
+@media (max-width: 600px) {
+    .news-rank-grid { grid-template-columns: 1fr; }
+}

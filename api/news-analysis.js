@@ -119,8 +119,8 @@ async function writeSupabaseCache(cacheKey, payload) {
 async function fetchYahooQuote(symbol, label) {
     try {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 2000);
-        const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1d&range=2d`;
+        const timer = setTimeout(() => controller.abort(), 2200);
+        const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1d&range=5d`;
         const res = await fetch(url, {
             signal: controller.signal,
             headers: { "User-Agent": "Mozilla/5.0 (compatible; TradingTerminal/2.0)" }
@@ -129,19 +129,48 @@ async function fetchYahooQuote(symbol, label) {
         if (!res.ok) return null;
 
         const json = await res.json();
-        const meta = json?.chart?.result?.[0]?.meta;
+        const result = json?.chart?.result?.[0];
+        const meta = result?.meta;
         const price = Number(meta?.regularMarketPrice);
         const prevClose = Number(meta?.chartPreviousClose || meta?.previousClose);
         if (!Number.isFinite(price)) return null;
 
+        const decimals = price > 100 ? 2 : 3;
         const changePct = Number.isFinite(prevClose) && prevClose !== 0
             ? ((price - prevClose) / prevClose) * 100
             : 0;
 
+        // Extract previous completed daily candle for ICT PDH / PDL / Premium-Discount zone
+        let pdh = null, pdl = null, eq = null, zone = null, prevDir = null;
+        const quote = result?.indicators?.quote?.[0];
+        if (quote && Array.isArray(quote.high) && Array.isArray(quote.low) && Array.isArray(quote.open) && Array.isArray(quote.close)) {
+            const validIdx = [];
+            for (let i = 0; i < quote.high.length; i++) {
+                if (Number.isFinite(quote.high[i]) && Number.isFinite(quote.low[i]) && Number.isFinite(quote.open[i]) && Number.isFinite(quote.close[i])) {
+                    validIdx.push(i);
+                }
+            }
+            if (validIdx.length >= 2) {
+                const prevIdx = validIdx[validIdx.length - 2];
+                pdh = Number(quote.high[prevIdx].toFixed(decimals));
+                pdl = Number(quote.low[prevIdx].toFixed(decimals));
+                eq = Number(((pdh + pdl) / 2).toFixed(decimals));
+                prevDir = quote.close[prevIdx] >= quote.open[prevIdx] ? "BULL" : "BEAR";
+                if (price > eq) zone = "PREMIUM";
+                else if (price < eq) zone = "DISCOUNT";
+                else zone = "EQ";
+            }
+        }
+
         return {
             symbol: label,
-            price: Number(price.toFixed(price > 100 ? 2 : 3)),
-            changePct: Number(changePct.toFixed(2))
+            price: Number(price.toFixed(decimals)),
+            changePct: Number(changePct.toFixed(2)),
+            pdh,
+            pdl,
+            eq,
+            zone,
+            prevDir
         };
     } catch {
         return null;
@@ -157,7 +186,8 @@ async function getLiveMarketSnapshot(forceRefresh = false) {
         fetchYahooQuote("DX-Y.NYB", "DXY"),
         fetchYahooQuote("^TNX", "US10Y"),
         fetchYahooQuote("GC=F", "GOLD"),
-        fetchYahooQuote("NQ=F", "NQ1!")
+        fetchYahooQuote("NQ=F", "NQ1!"),
+        fetchYahooQuote("BTC-USD", "BTCUSD")
     ]);
 
     const clean = results.filter(Boolean);
@@ -314,6 +344,53 @@ function normalizeProbabilities(raw, hasRedNews) {
     return { bearish, bullish, choppy };
 }
 
+
+function buildDefaultPairRanking(marketSnapshot = [], hasRedNews = false) {
+    const map = Object.fromEntries((marketSnapshot || []).map(m => [m.symbol, m]));
+    const specs = [
+        { key: "GOLD", display: "XAUUSD" },
+        { key: "NQ1!", display: "NQ1!" },
+        { key: "BTCUSD", display: "BTCUSD" }
+    ];
+
+    const items = specs.map(({ key, display }) => {
+        const m = map[key];
+        let action = "WAIT";
+        let score = 50;
+        let note = hasRedNews ? "รอข่าวกล่องแดง USD เลือกทาง" : "รอดู Sweep PDH/PDL แล้วค่อยเข้า";
+        if (m) {
+            if (m.zone === "DISCOUNT" && m.prevDir === "BULL") {
+                action = "BUY";
+                score = 72;
+                note = "อยู่ในโซน Discount + โครงสร้างวันก่อนปิดบวก เน้นหาจุด Buy";
+            } else if (m.zone === "PREMIUM" && m.prevDir === "BEAR") {
+                action = "SELL";
+                score = 72;
+                note = "อยู่ในโซน Premium + โครงสร้างวันก่อนปิดลบ เน้นหาจุด Sell";
+            } else if (m.zone === "PREMIUM") {
+                action = "WAIT";
+                score = 55;
+                note = "ราคาอยู่โซน Premium ระวังไล่ซื้อ รอย่อหรือ Sweep PDH";
+            } else if (m.zone === "DISCOUNT") {
+                action = "WAIT";
+                score = 55;
+                note = "ราคาอยู่โซน Discount ระวังไล่ขาย รอดูแรงรับ/Sweep PDL";
+            }
+        }
+        return {
+            symbol: display,
+            action,
+            score,
+            pdh: m?.pdh ?? null,
+            pdl: m?.pdl ?? null,
+            zone: m?.zone ?? null,
+            note
+        };
+    }).sort((a, b) => b.score - a.score);
+
+    return items;
+}
+
 function detectSimultaneousClusters(dayEvents) {
     const byTime = {};
     dayEvents.forEach(ev => {
@@ -356,6 +433,19 @@ function buildFallbackResponse(selectedDate, allRedEvents, availableDays, reason
         probabilityReason: dayEvents.length > 0
             ? "ค่าประมาณเบื้องต้นระหว่างรอผลวิเคราะห์จาก AI"
             : "ไม่มีข่าวกล่องแดง USD — ประเมินโอกาสตลาดแกว่งตัวในกรอบ (Choppy) สูงกว่า",
+        dailyFocus: (() => {
+            const ranking = buildDefaultPairRanking(marketSnapshot, dayEvents.length > 0);
+            const top = ranking[0];
+            return {
+                bestPick: dayEvents.length > 0 ? "WAIT" : (top?.symbol || "WAIT"),
+                bestAction: dayEvents.length > 0 ? "WAIT" : (top?.action || "WAIT"),
+                bestConfidence: dayEvents.length > 0 ? 50 : (top?.score || 55),
+                bestReason: dayEvents.length > 0
+                    ? "มีข่าวกล่องแดง USD วันนี้ — แนะนำประเมินโครงสร้าง PDH/PDL ร่วมกับผลข่าวก่อนเลือกหน้าเล่น"
+                    : "ประเมินเบื้องต้นจากโซน Premium/Discount เทียบกับ PDH/PDL (รอผลวิเคราะห์จาก AI)",
+                ranking
+            };
+        })(),
         marketSnapshot,
         externalHeadlines,
         events: dayEvents.map(e => ({
@@ -397,7 +487,13 @@ async function callGeminiAnalysis(selectedDate, dayEvents, externalHeadlines = [
 
     const extPayload = externalHeadlines.map(h => `- ${h.title}${h.source ? ` (${h.source})` : ""}`).join("\n") || "(ไม่มีพาดหัวข่าวภายนอกเพิ่มเติม)";
     const mktPayload = marketSnapshot.length > 0
-        ? marketSnapshot.map(m => `${m.symbol}: ${m.price} (${m.changePct >= 0 ? "+" : ""}${m.changePct}%)`).join(" | ")
+        ? marketSnapshot.map(m => {
+            const extras = [];
+            if (m.pdh !== null && m.pdl !== null) extras.push(`PDH=${m.pdh} PDL=${m.pdl}`);
+            if (m.zone) extras.push(`Zone=${m.zone}`);
+            if (m.prevDir) extras.push(`Prev=${m.prevDir}`);
+            return `${m.symbol}: ${m.price} (${m.changePct >= 0 ? "+" : ""}${m.changePct}%${extras.length ? ", " + extras.join(", ") : ""})`;
+        }).join(" | ")
         : "(ไม่มีข้อมูลราคาตลาดสด)";
 
     const clusters = detectSimultaneousClusters(dayEvents);
@@ -433,6 +529,17 @@ ${mktPayload}
   "probabilityReason": "เหตุผลสั้นๆ 1 ประโยคว่าทำไมให้เปอร์เซ็นต์แบบนี้ โดยอิงทั้งข่าวใน ข่าวนอก และราคา DXY/US10Y",
   "killzonePlan": "แนวทางรับมือช่วงก่อนข่าว vs หลังข่าวใน London/NY Killzone 1-2 ประโยค (เช่น ระวัง Sweep High-Low ก่อนข่าว 20:30 น.)",
   "conflictWarning": "คำเตือนกรณีมีข่าวแดงออกเวลาเดียวกัน (ถ้าไม่มีให้ใส่ค่าว่าง \"\")",
+  "dailyFocus": {
+    "bestPick": "XAUUSD" | "NQ1!" | "BTCUSD" | "WAIT",
+    "bestAction": "BUY" | "SELL" | "WAIT",
+    "bestConfidence": 0,
+    "bestReason": "เหตุผลสั้นๆ 1 ประโยคว่าทำไมวันนี้คู่และหน้านี้มี Confluence ดีที่สุด (รวมข่าวใน+ข่าวนอก+DXY/US10Y+โซน Premium/Discount เทียบ PDH/PDL)",
+    "ranking": [
+      { "symbol": "XAUUSD", "action": "BUY" | "SELL" | "WAIT", "score": 0, "note": "แผนสั้นๆ เช่น รอ Sweep PDL แล้วหา Buy" },
+      { "symbol": "NQ1!", "action": "BUY" | "SELL" | "WAIT", "score": 0, "note": "แผนสั้นๆ" },
+      { "symbol": "BTCUSD", "action": "BUY" | "SELL" | "WAIT", "score": 0, "note": "แผนสั้นๆ" }
+    ]
+  },
   "goldBias": "แนวโน้ม XAUUSD แบบสั้น",
   "nasdaqBias": "แนวโน้ม NQ1! แบบสั้น",
   "btcBias": "แนวโน้ม BTCUSD แบบสั้น",
@@ -641,6 +748,39 @@ export default async function handler(req, res) {
                 conflictWarning: ai.conflictWarning || "",
                 probabilities: normalizeProbabilities(ai.probabilities, dayEvents.length > 0),
                 probabilityReason: ai.probabilityReason || "ประเมินจากข่าวกล่องแดง USD, ข่าวนอก และราคาตลาดสด",
+                dailyFocus: (() => {
+                    const fallbackRanking = buildDefaultPairRanking(marketSnapshot, dayEvents.length > 0);
+                    const lvlMap = Object.fromEntries(fallbackRanking.map(r => [r.symbol, r]));
+                    const rawRank = Array.isArray(ai.dailyFocus?.ranking) && ai.dailyFocus.ranking.length > 0
+                        ? ai.dailyFocus.ranking
+                        : fallbackRanking;
+                    const mergedRank = rawRank.map(r => {
+                        const sym = String(r.symbol || "").toUpperCase();
+                        const lvl = lvlMap[sym] || lvlMap[sym === "GOLD" ? "XAUUSD" : sym] || {};
+                        return {
+                            symbol: sym === "GOLD" ? "XAUUSD" : sym,
+                            action: ["BUY", "SELL", "WAIT"].includes(String(r.action || "").toUpperCase())
+                                ? String(r.action).toUpperCase()
+                                : "WAIT",
+                            score: Math.min(100, Math.max(0, Math.round(Number(r.score) || 50))),
+                            pdh: lvl.pdh ?? null,
+                            pdl: lvl.pdl ?? null,
+                            zone: lvl.zone ?? null,
+                            note: r.note || lvl.note || "-"
+                        };
+                    }).sort((a, b) => b.score - a.score);
+
+                    const top = mergedRank[0];
+                    return {
+                        bestPick: ai.dailyFocus?.bestPick || top?.symbol || "WAIT",
+                        bestAction: ["BUY", "SELL", "WAIT"].includes(String(ai.dailyFocus?.bestAction || "").toUpperCase())
+                            ? String(ai.dailyFocus.bestAction).toUpperCase()
+                            : (top?.action || "WAIT"),
+                        bestConfidence: Math.min(100, Math.max(0, Math.round(Number(ai.dailyFocus?.bestConfidence) || top?.score || 50))),
+                        bestReason: ai.dailyFocus?.bestReason || "ประเมินรวมจากข่าวกล่องแดง USD, ข่าวนอก, DXY/US10Y และโซน PDH/PDL",
+                        ranking: mergedRank
+                    };
+                })(),
                 marketSnapshot,
                 externalHeadlines,
                 events: mergedEvents

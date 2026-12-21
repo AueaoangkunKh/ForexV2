@@ -1493,7 +1493,7 @@ function renderNewsModalContent(data) {
         </div>
     `;
 
-    const marketItems = Array.isArray(data.marketSnapshot) ? data.marketSnapshot : [];
+    const marketItems = (Array.isArray(data.marketSnapshot) ? data.marketSnapshot : []).filter(m => m.symbol !== "BTCUSD");
     const marketHtml = marketItems.length > 0
         ? `<div class="news-market-strip">
             ${marketItems.map(m => {
@@ -1519,6 +1519,52 @@ function renderNewsModalContent(data) {
                 ${Number(dayTrade.pnl) >= 0 ? "+" : "-"}$${Math.abs(Number(dayTrade.pnl)).toFixed(2)} (${dayTrade.trades_count || 1} trades)
             </strong>
         </div>`
+        : "";
+
+    const focus = data.dailyFocus;
+    const focusHtml = focus && Array.isArray(focus.ranking) && focus.ranking.length > 0
+        ? (() => {
+            const actCls = (a) => a === "BUY" ? "act-buy" : a === "SELL" ? "act-sell" : "act-wait";
+            const zoneBadge = (z) => {
+                if (!z) return "";
+                const cls = z === "PREMIUM" ? "z-prem" : z === "DISCOUNT" ? "z-disc" : "z-eq";
+                return `<span class="zone-tag ${cls}">${escapeHtml(z)}</span>`;
+            };
+            const bestAct = String(focus.bestAction || "WAIT").toUpperCase();
+            return `
+                <div class="news-focus-card">
+                    <div class="news-focus-top">
+                        <div>
+                            <div class="news-focus-kicker">🏆 AI DAILY FOCUS • วันนี้น่าเล่นอะไรมากที่สุด</div>
+                            <div class="news-focus-pick-wrap">
+                                <span class="news-focus-pair">${escapeHtml(focus.bestPick || "WAIT")}</span>
+                                <span class="focus-action-pill ${actCls(bestAct)}">${escapeHtml(bestAct)}</span>
+                            </div>
+                        </div>
+                        <div class="news-focus-conf">Confluence <strong>${escapeHtml(focus.bestConfidence ?? 0)}%</strong></div>
+                    </div>
+                    <div class="news-focus-reason">${escapeHtml(focus.bestReason || "")}</div>
+                    <div class="news-rank-grid">
+                        ${focus.ranking.map((r, idx) => {
+                            const rAct = String(r.action || "WAIT").toUpperCase();
+                            const lvlText = (r.pdh !== null && r.pdl !== null)
+                                ? `PDH ${escapeHtml(r.pdh)} / PDL ${escapeHtml(r.pdl)}${zoneBadge(r.zone)}`
+                                : `โซน: ${escapeHtml(r.zone || "-")}`;
+                            return `
+                                <div class="rank-card ${idx === 0 ? "rank-top" : ""}">
+                                    <div class="rank-head">
+                                        <span class="rank-sym">#${idx + 1} ${escapeHtml(r.symbol)}</span>
+                                        <span class="focus-action-pill ${actCls(rAct)}" style="font-size:9px; padding:1px 6px;">${escapeHtml(rAct)}</span>
+                                    </div>
+                                    <div class="rank-lvls">Score: ${escapeHtml(r.score ?? 0)} • ${lvlText}</div>
+                                    <div class="rank-note">${escapeHtml(r.note || "")}</div>
+                                </div>
+                            `;
+                        }).join("")}
+                    </div>
+                </div>
+            `;
+        })()
         : "";
 
     const bannerHtml = `
@@ -1585,5 +1631,5 @@ function renderNewsModalContent(data) {
         </div>`
         : "";
 
-    bodyEl.innerHTML = fallbackHtml + marketHtml + myTradeHtml + bannerHtml + eventsHtml + extHtml;
+    bodyEl.innerHTML = fallbackHtml + marketHtml + myTradeHtml + focusHtml + bannerHtml + eventsHtml + extHtml;
 }
