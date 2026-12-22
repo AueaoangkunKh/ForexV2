@@ -1321,10 +1321,12 @@ function renderNewsDayTabs(availableDays = []) {
     container.innerHTML = weekdays.map(d => {
         const cnt = countMap[d.date] || 0;
         const activeCls = d.date === selectedNewsDate ? "active" : "";
+        const isActiveNyDay = d.date === getNyTradingDateStr(new Date());
         const dotText = cnt > 0 ? `🔴 ${cnt} ข่าว` : "–";
+        const labelText = isActiveNyDay ? `${d.label} • วันนี้` : d.label;
         return `
             <button type="button" class="news-day-tab ${activeCls}" onclick="selectNewsDay('${d.date}')">
-                <span>${d.label}</span>
+                <span>${labelText}</span>
                 <span class="red-count-dot">${dotText}</span>
             </button>
         `;
@@ -1358,11 +1360,24 @@ function refreshNewsAnalysis() {
 const clientNewsCache = new Map();
 const NEWS_LOCAL_TTL_MS = 20 * 60 * 1000;
 
+function getNyTradingDateStr(dateObj = new Date()) {
+    const shifted = new Date(dateObj.getTime() + 7 * 60 * 60 * 1000);
+    const parts = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "America/New_York",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit"
+    }).formatToParts(shifted);
+    const map = Object.fromEntries(parts.map(p => [p.type, p.value]));
+    return `${map.year}-${map.month}-${map.day}`;
+}
+
 function getDefaultNewsDate() {
-    const now = new Date();
-    const dow = now.getDay();
+    const nyDate = getNyTradingDateStr(new Date());
+    const [y, m, d] = nyDate.split("-").map(Number);
+    const dow = new Date(y, m - 1, d).getDay();
     const weekdays = getCurrentWeekdaysTH();
-    return (dow === 0 || dow === 6) ? weekdays[0].date : getLocalDateStr(now);
+    return (dow === 0 || dow === 6) ? weekdays[0].date : nyDate;
 }
 
 function readLocalNewsCache(dateStr) {
@@ -1448,6 +1463,40 @@ async function fetchNewsAnalysis(dateStr, forceRefresh = false) {
 function renderNewsModalContent(data) {
     const bodyEl = document.getElementById("newsModalBody");
     if (!bodyEl) return;
+
+    if (data.scheduleOnly) {
+        const events = Array.isArray(data.events) ? data.events : [];
+        const closeText = data.nyCloseTH || "05:00 น.";
+        const infoHtml = `
+            <div class="news-fallback-note" style="color:#93c5fd; background:rgba(56,189,248,0.1); border-color:rgba(56,189,248,0.3);">
+                📅 <strong>ตารางข่าวล่วงหน้า/ย้อนหลัง (${escapeHtml(data.date)})</strong> — AI จะวิเคราะห์เฉพาะวันเทรดปัจจุบันเท่านั้น เพื่อความแม่นยำและไม่เปลืองโควตา (รีเซ็ตวันใหม่หลังตลาด NY ปิด ~${escapeHtml(closeText)} เวลาไทย)
+            </div>
+        `;
+        const eventsHtml = events.length === 0
+            ? `<div class="news-empty">ไม่มีข่าวกล่องแดง USD (High Impact) ในวันที่ ${escapeHtml(data.date)}</div>`
+            : `<div class="news-event-list">
+                ${events.map(ev => `
+                    <div class="news-event-card">
+                        <div class="news-ev-top">
+                            <div class="news-ev-meta">
+                                <span class="ev-ccy">🔴 ${escapeHtml(ev.country)}</span>
+                                <span class="ev-time">${escapeHtml(ev.timeTH)}</span>
+                                <span style="color:#94a3b8;">${escapeHtml(ev.affectedPairs || "")}</span>
+                            </div>
+                            <span class="ev-bias-badge">${escapeHtml(ev.biasLabel || "SCHEDULED")}</span>
+                        </div>
+                        <div class="news-ev-title">${escapeHtml(ev.title)}</div>
+                        <div class="news-ev-nums">
+                            ${ev.actual ? `<span>Actual: <b class="ev-actual-val">${escapeHtml(ev.actual)}</b> <span class="ev-released-pill">ออกแล้ว</span></span>` : ""}
+                            <span>Forecast: <b>${escapeHtml(ev.forecast || "-")}</b></span>
+                            <span>Previous: <b>${escapeHtml(ev.previous || "-")}</b></span>
+                        </div>
+                    </div>
+                `).join("")}
+            </div>`;
+        bodyEl.innerHTML = infoHtml + eventsHtml;
+        return;
+    }
 
     const sentRaw = String(data.overallSentiment || "NEUTRAL").toUpperCase();
     const sentCls = sentRaw === "BULLISH" ? "sent-bullish"
@@ -1535,7 +1584,7 @@ function renderNewsModalContent(data) {
                 <div class="news-focus-card">
                     <div class="news-focus-top">
                         <div>
-                            <div class="news-focus-kicker">🏆 AI DAILY FOCUS • วันนี้น่าเล่นอะไรมากที่สุด</div>
+                            <div class="news-focus-kicker">🏆 AI DAILY FOCUS • วันนี้น่าเล่นอะไรมากที่สุด (รีเซ็ตหลัง NY ปิด ${escapeHtml(data.nyCloseTH || '05:00 น.')})</div>
                             <div class="news-focus-pick-wrap">
                                 <span class="news-focus-pair">${escapeHtml(focus.bestPick || "WAIT")}</span>
                                 <span class="focus-action-pill ${actCls(bestAct)}">${escapeHtml(bestAct)}</span>

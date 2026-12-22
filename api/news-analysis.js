@@ -39,6 +39,29 @@ function formatTimeTH(dateObj) {
     }).format(dateObj) + " น.";
 }
 
+
+function getNyTradingDateStr(dateObj = new Date()) {
+    // Shift +7h in America/New_York so 17:00 ET (NY Close: 04:00/05:00 น. ไทย) rolls into the next trading date automatically (DST-aware)
+    const shifted = new Date(dateObj.getTime() + 7 * 60 * 60 * 1000);
+    const parts = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "America/New_York",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit"
+    }).formatToParts(shifted);
+    const map = Object.fromEntries(parts.map(p => [p.type, p.value]));
+    return `${map.year}-${map.month}-${map.day}`;
+}
+
+function getNyCloseTimeTextTH(dateObj = new Date()) {
+    // Determine whether New York is currently on EDT (UTC-4 -> 04:00 น.) or EST (UTC-5 -> 05:00 น.)
+    const tzName = new Intl.DateTimeFormat("en-US", {
+        timeZone: "America/New_York",
+        timeZoneName: "shortOffset"
+    }).formatToParts(dateObj).find(p => p.type === "timeZoneName")?.value || "GMT-5";
+    return tzName.includes("-4") ? "04:00 น." : "05:00 น.";
+}
+
 /* ======================
    SUPABASE PERSISTENT CACHE (GRACEFUL FALLBACK)
 ====================== */
@@ -673,14 +696,59 @@ export default async function handler(req, res) {
         const forceRefresh = req.query.refresh === "1";
         const requestedDay = typeof req.query.day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(req.query.day)
             ? req.query.day
-            : formatDateKeyInTH(new Date());
+            : getNyTradingDateStr(new Date());
+
+        const activeTradingDay = getNyTradingDateStr(new Date());
+        const nyCloseTH = getNyCloseTimeTextTH(new Date());
+        const isTodayTradingDay = requestedDay === activeTradingDay;
+
+        // For other days: return Forex Factory USD schedule only (0 Gemini calls, 0 wasted quota!)
+        if (!isTodayTradingDay) {
+            const { events: allRedEvents } = await getForexFactoryRedEvents(false);
+            const dayCounts = {};
+            allRedEvents.forEach(e => {
+                dayCounts[e.dateTH] = (dayCounts[e.dateTH] || 0) + 1;
+            });
+            const availableDays = Object.keys(dayCounts).sort().map(d => ({
+                date: d,
+                count: dayCounts[d]
+            }));
+            const dayEvents = allRedEvents
+                .filter(e => e.dateTH === requestedDay)
+                .sort((a, b) => a.timestamp - b.timestamp)
+                .map(e => ({
+                    title: e.title,
+                    country: e.country,
+                    timeTH: e.timeTH,
+                    actual: e.actual || "",
+                    forecast: e.forecast,
+                    previous: e.previous,
+                    biasLabel: e.actual ? "RELEASED" : "SCHEDULED",
+                    volatilityLevel: "HIGH",
+                    affectedPairs: "XAUUSD, NQ1!, BTCUSD",
+                    likelyScenario: ""
+                }));
+
+            return res.status(200).json({
+                date: requestedDay,
+                activeTradingDay,
+                nyCloseTH,
+                timezone: TH_TIMEZONE,
+                scheduleOnly: true,
+                aiEnabled: false,
+                availableDays,
+                events: dayEvents,
+                cacheSource: "schedule",
+                latencyMs: Date.now() - reqStartMs
+            });
+        }
 
         const cacheKey = `day_${requestedDay}`;
 
         // 1. Check RAM cache
         const memCached = memoryCache.get(cacheKey);
         if (!forceRefresh && memCached && (Date.now() - memCached.ts) < CACHE_TTL_MS) {
-            return res.status(200).json({ ...memCached.payload, cached: true, cacheSource: "memory", latencyMs: Date.now() - reqStartMs });
+            return res.status(200).json({ ...memCached.payload, activeTradingDay, nyCloseTH, cached: true, cacheSource: "memory", latencyMs: Date.now() - reqStartMs });
         }
 
         // 2. Check Supabase persistent cache (survives Vercel cold starts)
@@ -689,7 +757,7 @@ export default async function handler(req, res) {
         if (sbCached?.payload) {
             if (!forceRefresh && sbCached.isFresh) {
                 memoryCache.set(cacheKey, { ts: Date.now(), payload: sbCached.payload });
-                return res.status(200).json({ ...sbCached.payload, cached: true, cacheSource: "supabase", latencyMs: Date.now() - reqStartMs });
+                return res.status(200).json({ ...sbCached.payload, activeTradingDay, nyCloseTH, cached: true, cacheSource: "supabase", latencyMs: Date.now() - reqStartMs });
             }
             if (sbCached.payload.aiEnabled) {
                 staleSbPayload = sbCached.payload;
@@ -826,7 +894,7 @@ export default async function handler(req, res) {
             await writeSupabaseCache(cacheKey, payload);
         }
 
-        return res.status(200).json({ ...payload, cacheSource: "live", latencyMs: Date.now() - reqStartMs });
+        return res.status(200).json({ ...payload, activeTradingDay, nyCloseTH, cacheSource: "live", latencyMs: Date.now() - reqStartMs });
     } catch (err) {
         return res.status(500).json({ error: err?.message || "Internal server error" });
     }
