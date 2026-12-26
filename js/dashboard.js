@@ -1325,8 +1325,8 @@ function renderNewsDayTabs(availableDays = []) {
         const activeCls = d.date === selectedNewsDate ? "active" : "";
         const isActiveNyDay = d.date === getActiveTradingDateStr(new Date());
         const isWeekendNow = [0, 6].includes(new Date().getDay());
-        const dotText = cnt > 0 ? `🔴 ${cnt} ข่าว` : "–";
-        const labelText = isActiveNyDay ? `${d.label} • ${isWeekendNow ? "จันทร์หน้า" : "วันนี้"}` : d.label;
+        const dotText = cnt > 0 ? `🔴 ${cnt} ข่าว` : (isActiveNyDay && isWeekendNow ? "รอบถัดไป" : "–");
+        const labelText = isActiveNyDay ? `${d.label}${isWeekendNow ? "" : " • วันนี้"}` : d.label;
         return `
             <button type="button" class="news-day-tab ${activeCls}" onclick="selectNewsDay('${d.date}')">
                 <span>${labelText}</span>

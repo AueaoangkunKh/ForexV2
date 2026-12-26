@@ -18,7 +18,7 @@ const SB_TIMEOUT_MS = 1100;
 const FF_TIMEOUT_MS = 2800;
 const RSS_TIMEOUT_MS = 1500;
 const MKT_TIMEOUT_MS = 1500;
-const GEMINI_TIMEOUT_MS = 6500;
+const GEMINI_TIMEOUT_MS = 9500;
 
 const memoryCache = new Map();
 let ffFeedCache = { ts: 0, events: null, maxDateTH: "" };
@@ -637,7 +637,7 @@ ${mktPayload}
   "nasdaqBias": "แนวโน้ม NQ1! สั้นๆ",
   "btcBias": "แนวโน้ม BTCUSD สั้นๆ",
   "cautionWindow": "ช่วงเวลาควรระวัง (เวลาไทย)",
-  "events": [
+  "events": ${dayEvents.length === 0 ? "[]" : `[
     {
       "title": "ชื่อข่าวตรงตามต้นฉบับ",
       "biasLabel": "เช่น ดีกว่าคาด หนุนทอง / ผันผวนสูง",
@@ -645,7 +645,7 @@ ${mktPayload}
       "affectedPairs": "คู่หลักที่กระทบ",
       "likelyScenario": "สรุปผล Actual vs Forecast หรือเทียบ Forecast vs Previous"
     }
-  ]
+  ]`}
 }`;
 
     const errors = [];
@@ -658,7 +658,7 @@ ${mktPayload}
                 contents: [{ role: "user", parts: [{ text: prompt }] }],
                 generationConfig: {
                     temperature: 0.15,
-                    maxOutputTokens: 780,
+                    maxOutputTokens: 2048,
                     responseMimeType: "application/json",
                     thinkingConfig: { thinkingLevel: "MINIMAL" }
                 }
@@ -682,7 +682,7 @@ ${mktPayload}
                     contents: bodyBase.contents,
                     generationConfig: {
                         temperature: 0.15,
-                        maxOutputTokens: 780,
+                        maxOutputTokens: 2048,
                         responseMimeType: "application/json"
                     }
                 };
@@ -696,7 +696,7 @@ ${mktPayload}
                         },
                         body: JSON.stringify(retryBody)
                     },
-                    4500
+                    7500
                 );
             }
 
@@ -711,10 +711,26 @@ ${mktPayload}
             }
 
             const data = await response.json();
-            const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+            const candidate = data?.candidates?.[0];
+            const rawText = candidate?.content?.parts?.[0]?.text || "";
+            if (!rawText) {
+                errors.push(`${model}: empty response (${candidate?.finishReason || "unknown"})`);
+                continue;
+            }
             const cleaned = rawText.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
-            const parsed = JSON.parse(cleaned);
-            return { ok: true, model, data: parsed };
+            const firstBrace = cleaned.indexOf("{");
+            const lastBrace = cleaned.lastIndexOf("}");
+            const jsonSlice = (firstBrace !== -1 && lastBrace > firstBrace)
+                ? cleaned.slice(firstBrace, lastBrace + 1)
+                : cleaned;
+            try {
+                const parsed = JSON.parse(jsonSlice);
+                return { ok: true, model, data: parsed };
+            } catch (parseErr) {
+                const fr = candidate?.finishReason ? ` [${candidate.finishReason}]` : "";
+                errors.push(`${model}: ${parseErr.message}${fr}`);
+                continue;
+            }
         } catch (err) {
             errors.push(`${model}: ${err?.name === "AbortError" ? "timeout" : (err?.message || "error")}`);
         }
