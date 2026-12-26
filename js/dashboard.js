@@ -25,6 +25,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
 
     await refreshDashboard();
+    setTimeout(() => preloadTodayNewsInBackground(), 500);
 
     document.getElementById("saveTrade").onclick = saveTrade;
     document.getElementById("deleteTrade").onclick = () => document.getElementById("confirmModal").style.display = "flex";
@@ -1277,6 +1278,7 @@ function showToast(text, type = "success") {
 ====================== */
 let selectedNewsDate = null;
 let cachedNewsDayCounts = {};
+let activeNewsAbortController = null;
 
 function escapeHtml(str) {
     return String(str ?? "")
@@ -1321,9 +1323,10 @@ function renderNewsDayTabs(availableDays = []) {
     container.innerHTML = weekdays.map(d => {
         const cnt = countMap[d.date] || 0;
         const activeCls = d.date === selectedNewsDate ? "active" : "";
-        const isActiveNyDay = d.date === getNyTradingDateStr(new Date());
+        const isActiveNyDay = d.date === getActiveTradingDateStr(new Date());
+        const isWeekendNow = [0, 6].includes(new Date().getDay());
         const dotText = cnt > 0 ? `🔴 ${cnt} ข่าว` : "–";
-        const labelText = isActiveNyDay ? `${d.label} • วันนี้` : d.label;
+        const labelText = isActiveNyDay ? `${d.label} • ${isWeekendNow ? "จันทร์หน้า" : "วันนี้"}` : d.label;
         return `
             <button type="button" class="news-day-tab ${activeCls}" onclick="selectNewsDay('${d.date}')">
                 <span>${labelText}</span>
@@ -1359,6 +1362,7 @@ function refreshNewsAnalysis() {
 
 const clientNewsCache = new Map();
 const NEWS_LOCAL_TTL_MS = 20 * 60 * 1000;
+const SCHEDULE_LOCAL_TTL_MS = 10 * 60 * 1000;
 
 function getNyTradingDateStr(dateObj = new Date()) {
     const shifted = new Date(dateObj.getTime() + 7 * 60 * 60 * 1000);
@@ -1372,12 +1376,21 @@ function getNyTradingDateStr(dateObj = new Date()) {
     return `${map.year}-${map.month}-${map.day}`;
 }
 
-function getDefaultNewsDate() {
-    const nyDate = getNyTradingDateStr(new Date());
+function getActiveTradingDateStr(dateObj = new Date()) {
+    const nyDate = getNyTradingDateStr(dateObj);
     const [y, m, d] = nyDate.split("-").map(Number);
-    const dow = new Date(y, m - 1, d).getDay();
-    const weekdays = getCurrentWeekdaysTH();
-    return (dow === 0 || dow === 6) ? weekdays[0].date : nyDate;
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    const dow = dt.getUTCDay();
+    if (dow === 6) dt.setUTCDate(dt.getUTCDate() + 2);
+    else if (dow === 0) dt.setUTCDate(dt.getUTCDate() + 1);
+    const ry = dt.getUTCFullYear();
+    const rm = String(dt.getUTCMonth() + 1).padStart(2, "0");
+    const rd = String(dt.getUTCDate()).padStart(2, "0");
+    return `${ry}-${rm}-${rd}`;
+}
+
+function getDefaultNewsDate() {
+    return getActiveTradingDateStr(new Date());
 }
 
 function readLocalNewsCache(dateStr) {
@@ -1386,7 +1399,8 @@ function readLocalNewsCache(dateStr) {
         const raw = localStorage.getItem(`ff_news_cache_${dateStr}`);
         if (!raw) return null;
         const parsed = JSON.parse(raw);
-        if (parsed?.data && (Date.now() - parsed.ts) < NEWS_LOCAL_TTL_MS) {
+        const ttl = parsed?.data?.scheduleOnly ? SCHEDULE_LOCAL_TTL_MS : NEWS_LOCAL_TTL_MS;
+        if (parsed?.data && (Date.now() - parsed.ts) < ttl) {
             clientNewsCache.set(dateStr, parsed.data);
             return parsed.data;
         }
@@ -1434,10 +1448,18 @@ async function fetchNewsAnalysis(dateStr, forceRefresh = false) {
 
     bodyEl.innerHTML = `<div class="news-loading">⏳ กำลังดึงข่าวกล่องแดงวันที่ ${escapeHtml(dateStr)} และวิเคราะห์แนวโน้มด้วย AI...</div>`;
 
+    if (activeNewsAbortController) {
+        activeNewsAbortController.abort();
+    }
+    const controller = new AbortController();
+    activeNewsAbortController = controller;
+
     try {
         const url = `/api/news-analysis?day=${encodeURIComponent(dateStr)}${forceRefresh ? "&refresh=1" : ""}`;
-        const res = await fetch(url);
+        const res = await fetch(url, { signal: controller.signal });
         const data = await res.json();
+
+        if (controller.signal.aborted) return;
 
         if (!res.ok || data.error) {
             throw new Error(data.error || `HTTP ${res.status}`);
@@ -1447,9 +1469,10 @@ async function fetchNewsAnalysis(dateStr, forceRefresh = false) {
             renderNewsDayTabs(data.availableDays);
         }
 
-        if (data.aiEnabled !== false) writeLocalNewsCache(dateStr, data);
+        if (data.aiEnabled !== false || data.scheduleOnly) writeLocalNewsCache(dateStr, data);
         renderNewsModalContent(data);
     } catch (err) {
+        if (err?.name === "AbortError") return;
         bodyEl.innerHTML = `
             <div class="news-error">
                 <strong>ไม่สามารถโหลดบทวิเคราะห์ข่าวได้</strong><br>
@@ -1473,7 +1496,9 @@ function renderNewsModalContent(data) {
             </div>
         `;
         const eventsHtml = events.length === 0
-            ? `<div class="news-empty">ไม่มีข่าวกล่องแดง USD (High Impact) ในวันที่ ${escapeHtml(data.date)}</div>`
+            ? `<div class="news-empty">${data.feedPendingNextWeek
+                ? `Forex Factory ยังไม่อัปเดตตารางข่าวสัปดาห์หน้าสำหรับวันที่ ${escapeHtml(data.date)} (ปกติอัปเดตช่วงวันอาทิตย์)`
+                : `ไม่มีข่าวกล่องแดง USD (High Impact) ในวันที่ ${escapeHtml(data.date)}`}</div>`
             : `<div class="news-event-list">
                 ${events.map(ev => `
                     <div class="news-event-card">
@@ -1655,7 +1680,9 @@ function renderNewsModalContent(data) {
 
     const events = Array.isArray(data.events) ? data.events : [];
     const eventsHtml = events.length === 0
-        ? `<div class="news-empty">ไม่มีข่าวกล่องแดง (High Impact) ในวันที่ ${escapeHtml(data.date)}</div>`
+        ? `<div class="news-empty">${data.feedPendingNextWeek
+            ? `⏳ Forex Factory ยังไม่อัปเดตตารางข่าวสัปดาห์หน้าสำหรับวันที่ ${escapeHtml(data.date)} (ปกติจะอัปเดตช่วงวันอาทิตย์)`
+            : `ไม่มีข่าวกล่องแดง (High Impact) ในวันที่ ${escapeHtml(data.date)}`}</div>`
         : `<div class="news-event-list">
             ${events.map(ev => `
                 <div class="news-event-card">
