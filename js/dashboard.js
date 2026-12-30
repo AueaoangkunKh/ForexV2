@@ -1361,7 +1361,7 @@ function refreshNewsAnalysis() {
 }
 
 const clientNewsCache = new Map();
-const NEWS_LOCAL_TTL_MS = 20 * 60 * 1000;
+const NEWS_LOCAL_TTL_MS = 12 * 60 * 60 * 1000; // Locked Daily Bias stays consistent all day
 const SCHEDULE_LOCAL_TTL_MS = 10 * 60 * 1000;
 
 function getNyTradingDateStr(dateObj = new Date()) {
@@ -1567,7 +1567,7 @@ function renderNewsModalContent(data) {
         </div>
     `;
 
-    const marketItems = (Array.isArray(data.marketSnapshot) ? data.marketSnapshot : []).filter(m => m.symbol !== "BTCUSD");
+    const marketItems = (Array.isArray(data.marketSnapshot) ? data.marketSnapshot : []).filter(m => m.symbol !== "BTCUSD" && m.symbol !== "VIX");
     const marketHtml = marketItems.length > 0
         ? `<div class="news-market-strip">
             ${marketItems.map(m => {
@@ -1609,18 +1609,18 @@ function renderNewsModalContent(data) {
                 <div class="news-focus-card">
                     <div class="news-focus-top">
                         <div>
-                            <div class="news-focus-kicker">🏆 AI DAILY FOCUS • วันนี้น่าเล่นอะไรมากที่สุด (รีเซ็ตหลัง NY ปิด ${escapeHtml(data.nyCloseTH || '05:00 น.')})</div>
+                            <div class="news-focus-kicker">🔒 ${data.biasLocked ? "LOCKED DAILY BIAS" : "AI DAILY FOCUS"}${data.lockedAtTH ? ` • ล็อกเมื่อ ${escapeHtml(data.lockedAtTH)}` : ""} (รีเซ็ตหลัง NY ปิด ${escapeHtml(data.nyCloseTH || '05:00 น.')})</div>
                             <div class="news-focus-pick-wrap">
                                 <span class="news-focus-pair">${escapeHtml(focus.bestPick || "WAIT")}</span>
                                 <span class="focus-action-pill ${actCls(bestAct)}">${escapeHtml(bestAct)}</span>
                             </div>
                         </div>
                         <div class="news-focus-conf">
-                            ${data.cacheSource ? `<span style="color:#4ade80; margin-right:6px;">${data.cacheSource === "live" ? "⚡LIVE" : "📦CACHE"}${data.latencyMs ? ` ${(data.latencyMs / 1000).toFixed(1)}s` : ""}</span>` : ""}
+                            ${data.cacheSource ? `<span style="color:${String(data.cacheSource).includes("locked") ? "#38bdf8" : "#4ade80"}; margin-right:6px;">${String(data.cacheSource).includes("locked") ? "🔒LOCKED" : "⚡LIVE"}${data.latencyMs ? ` ${(data.latencyMs / 1000).toFixed(1)}s` : ""}</span>` : ""}
                             Confluence <strong>${escapeHtml(focus.bestConfidence ?? 0)}%</strong>
                         </div>
                     </div>
-                    <div class="news-focus-reason">${escapeHtml(focus.bestReason || "")}</div>
+                    <div class="news-focus-reason">${escapeHtml(focus.bestReason || "")}${focus.invalidation && focus.invalidation !== "-" ? `<div style="margin-top:4px; font-size:10.5px; color:#fca5a5;"><strong>Invalidation:</strong> ${escapeHtml(focus.invalidation)}</div>` : ""}</div>
                     <div class="news-rank-grid">
                         ${focus.ranking.map((r, idx) => {
                             const rAct = String(r.action || "WAIT").toUpperCase();
@@ -1640,7 +1640,7 @@ function renderNewsModalContent(data) {
                                         <span class="focus-action-pill ${actCls(rAct)}" style="font-size:9px; padding:1px 6px;">${escapeHtml(rAct)}</span>
                                     </div>
                                     <div class="rank-lvls">Score: ${escapeHtml(r.score ?? 0)} • ${lvlText}</div>
-                                    <div class="rank-note">${escapeHtml(r.note || "")}</div>
+                                    ${Array.isArray(r.factors) && r.factors.length ? `<div class="rank-lvls" style="color:#7dd3fc; margin-top:2px;">${r.factors.map(f => escapeHtml(f)).join(" • ")}</div>` : ""}<div class="rank-note">${escapeHtml(r.note || "")}</div>${r.invalidation && r.invalidation !== "-" ? `<div class="rank-lvls" style="color:#fca5a5; margin-top:2px;">❌ ${escapeHtml(r.invalidation)}</div>` : ""}
                                 </div>
                             `;
                         }).join("")}
