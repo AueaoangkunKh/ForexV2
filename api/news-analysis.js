@@ -527,7 +527,7 @@ async function getForexFactoryRedEvents(forceRefresh = false) {
     let staleFallback = ffFeedCache.events;
     let staleMaxDate = ffFeedCache.maxDateTH || "";
     if (!forceRefresh) {
-        const sbFeed = await readSupabaseCache("ff_red_usd_feed", FF_CACHE_TTL_MS);
+        const sbFeed = await readSupabaseCache("ff_red_usd_feed_v2", FF_CACHE_TTL_MS);
         if (sbFeed?.payload && Array.isArray(sbFeed.payload)) {
             const maxD = computeMaxDateTH(sbFeed.payload);
             if (sbFeed.isFresh) {
@@ -574,7 +574,7 @@ async function getForexFactoryRedEvents(forceRefresh = false) {
     const maxDateTH = computeMaxDateTH(
         allRaw.map(e => {
             const dt = new Date(e.date);
-            return { dateTH: isNaN(dt) ? "" : formatDateKeyInTH(dt) };
+            return { dateTH: isNaN(dt) ? "" : getNyTradingDateStr(dt) };
         })
     );
 
@@ -591,15 +591,25 @@ async function getForexFactoryRedEvents(forceRefresh = false) {
                 previous: e.previous ? String(e.previous).trim() : "-",
                 rawDate: e.date,
                 timestamp: isNaN(dt) ? 0 : dt.getTime(),
-                dateTH: isNaN(dt) ? "" : formatDateKeyInTH(dt),
-                timeTH: isNaN(dt) ? "-" : formatTimeTH(dt)
+                dateTH: isNaN(dt) ? "" : getNyTradingDateStr(dt),
+                calendarDateTH: isNaN(dt) ? "" : formatDateKeyInTH(dt),
+                timeTH: isNaN(dt) ? "-" : (() => {
+                    const t = formatTimeTH(dt);
+                    const tradingDay = getNyTradingDateStr(dt);
+                    const calDay = formatDateKeyInTH(dt);
+                    if (calDay !== tradingDay) {
+                        const [, cm, cd] = calDay.split("-");
+                        return `${t} (เช้ามืด ${Number(cd)}/${Number(cm)})`;
+                    }
+                    return t;
+                })()
             };
         })
         .filter(e => e.dateTH)
         .sort((a, b) => a.timestamp - b.timestamp);
 
     ffFeedCache = { ts: Date.now(), events: allRedEvents, maxDateTH };
-    writeSupabaseCache("ff_red_usd_feed", allRedEvents).catch(() => {});
+    writeSupabaseCache("ff_red_usd_feed_v2", allRedEvents).catch(() => {});
     return { events: allRedEvents, maxDateTH, fromCache: false };
 }
 
@@ -614,12 +624,27 @@ function decodeXmlEntities(str = "") {
         .trim();
 }
 
-async function getExternalMacroHeadlines(forceRefresh = false) {
-    const isFresh = extNewsCache.items.length > 0 && (Date.now() - extNewsCache.ts) < FF_CACHE_TTL_MS;
+async function getExternalMacroHeadlines(forceRefresh = false, eventTitles = []) {
+    const hasEventQuery = Array.isArray(eventTitles) && eventTitles.length > 0;
+    const isFresh = !hasEventQuery && extNewsCache.items.length > 0 && (Date.now() - extNewsCache.ts) < FF_CACHE_TTL_MS;
     if (!forceRefresh && isFresh) return extNewsCache.items;
 
+    const urls = [...EXTERNAL_RSS_URLS];
+    if (hasEventQuery) {
+        const cleanQuery = eventTitles
+            .slice(0, 2)
+            .map(t => String(t).replace(/[^a-zA-Z0-9\s]/g, " ").trim())
+            .filter(Boolean)
+            .join("+OR+");
+        if (cleanQuery) {
+            urls.push(
+                `https://news.google.com/rss/search?q=(${encodeURIComponent(cleanQuery).replace(/%20/g, "+").replace(/%2BOR%2B/g, "+OR+")})+gold+OR+Fed+OR+USD+when:3d&hl=en-US&gl=US&ceid=US:en`
+            );
+        }
+    }
+
     const results = await Promise.all(
-        EXTERNAL_RSS_URLS.map(async rssUrl => {
+        urls.map(async rssUrl => {
             try {
                 const res = await fetchWithTimeout(
                     rssUrl,
@@ -653,7 +678,7 @@ async function getExternalMacroHeadlines(forceRefresh = false) {
         if (seen.has(key)) continue;
         seen.add(key);
         merged.push(item);
-        if (merged.length >= 6) break;
+        if (merged.length >= 8) break;
     }
 
     if (merged.length > 0) {
@@ -790,7 +815,7 @@ async function callGeminiAnalysis(selectedDate, dayEvents, externalHeadlines = [
             ? "Forex Factory ยังไม่อัปเดตตารางสัปดาห์หน้า"
             : "ไม่มีข่าวกล่องแดง USD วันนี้";
 
-    const extPayload = externalHeadlines.slice(0, 6).map(h => `- ${h.title}`).join("\n") || "ไม่มีข่าวนอกเพิ่มเติม";
+    const extPayload = externalHeadlines.slice(0, 8).map(h => `- ${h.title}${h.source ? ` (${h.source})` : ""}`).join("\n") || "ไม่มีข่าวนอกเพิ่มเติม";
     const htfLockedSummary = lockedRanking
         .map(r => `- ${r.symbol}: LOCKED_BIAS=${r.action} (Score ${r.score}) | Factors: ${r.factors.join(", ")} | WO=${r.weeklyOpen ?? "-"} PDH=${r.pdh ?? "-"} PDL=${r.pdl ?? "-"} | Invalidation: ${r.invalidation}`)
         .join("\n");
@@ -812,6 +837,11 @@ ${clusters.length > 0 ? `ข่าวชนเวลา: ${clusters.join(", ")}`
 
 [ข่าวนอกล่าสุด]
 ${extPayload}
+
+กติกาพิเศษ:
+- ห้ามเขียนคำว่า "LOCKED_BIAS" หรือ "LOCKED_BIAS=" ลงในข้อความภาษาไทย ให้เขียนเป็นภาษาเทรดเดอร์ธรรมชาติ เช่น "เน้นหน้า Sell" หรือ "รอเลือกทาง"
+- ถ้าข่าวกล่องแดงไม่มีค่า Forecast/Previous (เช่น FOMC Meeting Minutes หรือสุนทรพจน์ Fed) ให้ **อ้างอิงแนวโน้มจากข่าวนอกด้านบนเป็นหลัก** เพื่อประเมินโอกาส Hawkish/Dovish, ทิศทางทอง/USD และน้ำหนักเปอร์เซ็นต์ bearish/bullish/choppy พร้อมระบุเหตุผลจากข่าวนอกใน probabilityReason และ likelyScenario
+- ระบุช่วงเวลาผันผวน (cautionWindow) ให้ตรงกับเวลาข่าวจริงของวันด้วย (เช่น ถ้ามีข่าว 02:00 น. ต้องใส่ไว้ด้วย)
 
 ตอบ JSON เท่านั้น ภาษาไทยกระชับ ห้ามแต่งตัวเลขเพิ่ม ห้ามรับประกันกำไร 100%:
 {
@@ -1026,7 +1056,7 @@ export default async function handler(req, res) {
             });
         }
 
-        const lockKey = `daily_bias_locked_v2_${requestedDay}`;
+        const lockKey = `daily_bias_locked_v3_${requestedDay}`;
 
         // 1. Check locked Daily Bias in RAM or Supabase (NEVER flips between 8:00 AM and 12:00 PM!)
         let lockedPayload = null;
@@ -1080,7 +1110,7 @@ export default async function handler(req, res) {
 
         // 2. First time generating today's Daily Bias (or explicit relock=1):
         // Fetch Forex Factory, dual RSS macro news, and 2-month D1 market history in parallel
-        const [ffData, externalHeadlines, marketSnapshot] = await Promise.all([
+        const [ffData, baseHeadlines, marketSnapshot] = await Promise.all([
             getForexFactoryRedEvents(forceRefresh || forceRelock),
             getExternalMacroHeadlines(forceRefresh || forceRelock),
             getLiveMarketSnapshot(forceRefresh || forceRelock)
@@ -1101,6 +1131,12 @@ export default async function handler(req, res) {
         const dayEvents = allRedEvents
             .filter(e => e.dateTH === requestedDay)
             .sort((a, b) => a.timestamp - b.timestamp);
+
+        let externalHeadlines = baseHeadlines;
+        if (dayEvents.length > 0) {
+            const targeted = await getExternalMacroHeadlines(true, dayEvents.map(e => e.title));
+            if (targeted.length > 0) externalHeadlines = targeted;
+        }
 
         const usdPressure = computeUsdPressureHTF(marketSnapshot);
         const lockedRanking = buildDefaultPairRanking(marketSnapshot, dayEvents.length > 0);

@@ -1396,7 +1396,7 @@ function getDefaultNewsDate() {
 function readLocalNewsCache(dateStr) {
     if (clientNewsCache.has(dateStr)) return clientNewsCache.get(dateStr);
     try {
-        const raw = localStorage.getItem(`ff_news_cache_${dateStr}`);
+        const raw = localStorage.getItem(`ff_news_cache_v3_${dateStr}`);
         if (!raw) return null;
         const parsed = JSON.parse(raw);
         const ttl = parsed?.data?.scheduleOnly ? SCHEDULE_LOCAL_TTL_MS : NEWS_LOCAL_TTL_MS;
@@ -1411,7 +1411,7 @@ function readLocalNewsCache(dateStr) {
 function writeLocalNewsCache(dateStr, data) {
     clientNewsCache.set(dateStr, data);
     try {
-        localStorage.setItem(`ff_news_cache_${dateStr}`, JSON.stringify({ ts: Date.now(), data }));
+        localStorage.setItem(`ff_news_cache_v3_${dateStr}`, JSON.stringify({ ts: Date.now(), data }));
     } catch {}
 }
 
